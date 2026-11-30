@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,17 @@ import numpy as np
 import pandas as pd
 
 from reptaxonomy.util.general_utils import read_yaml, resolve_dataset_name, resolve_model_names
-from reptaxonomy.summarize.demsar_rank import run_demsar
+from reptaxonomy.summarize.demsar_rank import run_demsar  # noqa: F401  (kept for external callers)
+from reptaxonomy.summarize.demsar_scoped import run_scoped_demsar
+
+
+def _read_csv(path) -> pd.DataFrame:
+    """read_csv that skips empty / truncated files (an interrupted upstream write) with a warning."""
+    try:
+        return pd.read_csv(path)
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as exc:
+        logging.getLogger(__name__).warning("demsar: skipping unreadable %s (%s)", path, exc)
+        return pd.DataFrame()
 
 
 def load_json(path: Path) -> Any:
@@ -50,7 +61,7 @@ def build_silhouette_inputs(
         src = output_dir / dataset_name / model / f"silhouette_stats_recomputed.{model}.{dataset_name}.csv"
         if not src.exists():
             continue
-        df = pd.read_csv(src)
+        df = _read_csv(src)
         if not {"projection", "model", "mean_sil", "std_sil"}.issubset(df.columns):
             continue
         tmp = df.copy()
@@ -98,7 +109,7 @@ def build_intrinsic_id_inputs(
         src = output_dir / dataset_name / model / f"intrinsic_dimension_summary.{model}.{dataset_name}.csv"
         if not src.exists():
             continue
-        df = pd.read_csv(src)
+        df = _read_csv(src)
         if not {"model", "run", "method", "k", "global_id"}.issubset(df.columns):
             continue
         tmp = aggregate_mean_std(
@@ -166,7 +177,7 @@ def build_pairwise_kernel_inputs(
 
     ece_src = output_dir / dataset_name / "pairwise_ece_summary.csv"
     if ece_src.exists():
-        df = pd.read_csv(ece_src)
+        df = _read_csv(ece_src)
         if {"run", "projection", "model_a", "model_b", "ece"}.issubset(df.columns):
             out_df = _build_pairwise_meanstd_frame(
                 df=df,
@@ -193,7 +204,7 @@ def build_pairwise_kernel_inputs(
 
     dist_src = output_dir / dataset_name / "pairwise_distance_summary.csv"
     if dist_src.exists():
-        df = pd.read_csv(dist_src)
+        df = _read_csv(dist_src)
         if {"run", "projection", "model_a", "model_b", "distance"}.issubset(df.columns):
             out_df = _build_pairwise_meanstd_frame(
                 df=df,
@@ -251,7 +262,7 @@ def build_all_demsar_inputs(
 def build_main_metric_summary(demsar_input_files: list[Path], output_csv: Path) -> None:
     parts = []
     for path in demsar_input_files:
-        df = pd.read_csv(path)
+        df = _read_csv(path)
         df["source_file"] = path.name
         parts.append(df)
     if parts:
@@ -292,8 +303,9 @@ def demsar_wrapper(cfg):
         output_csv=out_dir / "demsar_inputs" / f"all_metrics_mean_std_summary.{dataset_name}.csv",
     )
 
-    for metric_cfg in metric_specs:
-        run_demsar(metric_cfg)
+    # Rank only this condition and this run's models. (run_demsar globs **/ under the whole output
+    # root, which pooled every dataset, older model and upsample_* variant into one ranking.)
+    run_scoped_demsar(out_dir, [dataset_name], model_names, out_dir / "demsar_results" / dataset_name, alpha)
 
 
 if __name__ == "__main__":
