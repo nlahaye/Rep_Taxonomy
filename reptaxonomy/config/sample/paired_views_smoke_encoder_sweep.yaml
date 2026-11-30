@@ -1,13 +1,13 @@
-# Encoder sweep representation study (SIT-FUSE smoke/fire pilot: GOES-18 ABI + TEMPO, Park Fire 25-31 July 2024).
+# Encoder sweep representation study (SIT-FUSE smoke/fire pilot: GOES-18 ABI + TEMPO, Park Fire 25-31 July 2024, LA fires 7-13 January 2025).
 # Questions: (1) how far is each encoder's representation from the production DBN, relative to the difference
 # that retraining alone produces (dbn_seed1 vs dbn_win, same window, different seed)? (2) is each encoder
 # consistent across sensors for the same place and time (TEMPO vs GOES, <=10 min, <=3 km)? (3) how much
 # solar geometry, NO2 column / effective cloud fraction, fire proximity / FRP and smoke reference does each
 # representation carry linearly (probes)?
 #
-# Bundles written by SIT-FUSE (sit_fuse.train.encoder_sweep.embed_views pair) from the smoke holdout day;
-# groups = UTC observing day x 1 degree tile (bootstrap and CV blocks). With one holdout day, intervals are
-# within-day (spatial blocks only). View names: <arm>_<sensor>, sensor in goes, tempo.
+# Bundles written by SIT-FUSE (sit_fuse.train.encoder_sweep.embed_views pair) from the smoke and fire holdout
+# lattices; keys goes / tempo / cross (smoke) and goes_fire / tempo_fire / cross_fire (fire).
+# groups = UTC observing day x 1 degree tile (bootstrap and CV blocks). View names: <arm>_<sensor>.
 # Probe targets are kept only when >=98% of bundle rows have them (see bundle_*.npz.json: dropped_targets).
 #
 # This file is the expected layout. After the bundles exist, regenerate it from what was actually written
@@ -16,166 +16,665 @@
 #   python -m reptaxonomy.intercompare.paired_views -y paired_views_smoke_encoder_sweep.yaml
 paired_views:
   out_dir: /data/nlahaye/output/Learnergy/ENC_SWEEP_SMOKE_PILOT/rep_taxonomy
-  inputs: {goes: /data/nlahaye/output/Learnergy/ENC_SWEEP_SMOKE_PILOT/bundles/bundle_goes.npz, tempo: /data/nlahaye/output/Learnergy/ENC_SWEEP_SMOKE_PILOT/bundles/bundle_tempo.npz,
-    cross: /data/nlahaye/output/Learnergy/ENC_SWEEP_SMOKE_PILOT/bundles/bundle_cross.npz}
+  inputs:
+    goes: /data/nlahaye/output/Learnergy/ENC_SWEEP_SMOKE_PILOT/bundles/bundle_goes.npz
+    tempo: /data/nlahaye/output/Learnergy/ENC_SWEEP_SMOKE_PILOT/bundles/bundle_tempo.npz
+    cross: /data/nlahaye/output/Learnergy/ENC_SWEEP_SMOKE_PILOT/bundles/bundle_cross.npz
+    goes_fire: /data/nlahaye/output/Learnergy/ENC_SWEEP_SMOKE_PILOT/bundles/bundle_goes_fire.npz
+    tempo_fire: /data/nlahaye/output/Learnergy/ENC_SWEEP_SMOKE_PILOT/bundles/bundle_tempo_fire.npz
+    cross_fire: /data/nlahaye/output/Learnergy/ENC_SWEEP_SMOKE_PILOT/bundles/bundle_cross_fire.npz
   max_rows: 20000
   debiased_max_rows: 3000
-  metrics: [linear_cka, linear_cka_debiased, knn_jaccard, procrustes, ridge_r2]
-  knn: {k: 10, metric: euclidean, standardize: true}
+  metrics:
+  - linear_cka
+  - linear_cka_debiased
+  - knn_jaccard
+  - procrustes
+  - ridge_r2
+  knn:
+    k: 10
+    metric: euclidean
+    standardize: true
   ridge:
-    alphas: [0.1, 1, 10, 100, 1000]
+    alphas:
+    - 0.1
+    - 1
+    - 10
+    - 100
+    - 1000
     n_folds: 5
-  bootstrap: {n: 200, seed: 0}
+  bootstrap:
+    n: 200
+    seed: 0
   pairs:
-  - ['goes:view__dbn_win_goes', 'goes:view__dbn_prod_goes']
-  - ['goes:view__dbn_seed1_goes', 'goes:view__dbn_prod_goes']
-  - ['goes:view__pca_goes', 'goes:view__dbn_prod_goes']
-  - ['goes:view__conv_dbn_goes', 'goes:view__dbn_prod_goes']
-  - ['goes:view__byol_goes', 'goes:view__dbn_prod_goes']
-  - ['goes:view__ijepa_goes', 'goes:view__dbn_prod_goes']
-  - ['goes:view__mae_goes', 'goes:view__dbn_prod_goes']
-  - ['goes:view__dbn_seed1_goes', 'goes:view__dbn_win_goes']
-  - ['tempo:view__dbn_win_tempo', 'tempo:view__dbn_prod_tempo']
-  - ['tempo:view__dbn_seed1_tempo', 'tempo:view__dbn_prod_tempo']
-  - ['tempo:view__pca_tempo', 'tempo:view__dbn_prod_tempo']
-  - ['tempo:view__conv_dbn_tempo', 'tempo:view__dbn_prod_tempo']
-  - ['tempo:view__byol_tempo', 'tempo:view__dbn_prod_tempo']
-  - ['tempo:view__ijepa_tempo', 'tempo:view__dbn_prod_tempo']
-  - ['tempo:view__mae_tempo', 'tempo:view__dbn_prod_tempo']
-  - ['tempo:view__dbn_seed1_tempo', 'tempo:view__dbn_win_tempo']
-  - ['cross:view__dbn_prod_tempo', 'cross:view__dbn_prod_goes']
-  - ['cross:view__dbn_win_tempo', 'cross:view__dbn_win_goes']
-  - ['cross:view__dbn_seed1_tempo', 'cross:view__dbn_seed1_goes']
-  - ['cross:view__pca_tempo', 'cross:view__pca_goes']
-  - ['cross:view__conv_dbn_tempo', 'cross:view__conv_dbn_goes']
-  - ['cross:view__byol_tempo', 'cross:view__byol_goes']
-  - ['cross:view__ijepa_tempo', 'cross:view__ijepa_goes']
-  - ['cross:view__mae_tempo', 'cross:view__mae_goes']
+  - - goes:view__dbn_win_goes
+    - goes:view__dbn_prod_goes
+  - - goes:view__dbn_seed1_goes
+    - goes:view__dbn_prod_goes
+  - - goes:view__pca_goes
+    - goes:view__dbn_prod_goes
+  - - goes:view__conv_dbn_goes
+    - goes:view__dbn_prod_goes
+  - - goes:view__byol_goes
+    - goes:view__dbn_prod_goes
+  - - goes:view__ijepa_goes
+    - goes:view__dbn_prod_goes
+  - - goes:view__mae_goes
+    - goes:view__dbn_prod_goes
+  - - goes:view__dbn_seed1_goes
+    - goes:view__dbn_win_goes
+  - - tempo:view__dbn_win_tempo
+    - tempo:view__dbn_prod_tempo
+  - - tempo:view__dbn_seed1_tempo
+    - tempo:view__dbn_prod_tempo
+  - - tempo:view__pca_tempo
+    - tempo:view__dbn_prod_tempo
+  - - tempo:view__conv_dbn_tempo
+    - tempo:view__dbn_prod_tempo
+  - - tempo:view__byol_tempo
+    - tempo:view__dbn_prod_tempo
+  - - tempo:view__ijepa_tempo
+    - tempo:view__dbn_prod_tempo
+  - - tempo:view__mae_tempo
+    - tempo:view__dbn_prod_tempo
+  - - tempo:view__dbn_seed1_tempo
+    - tempo:view__dbn_win_tempo
+  - - goes_fire:view__dbn_win_goes
+    - goes_fire:view__dbn_prod_goes
+  - - goes_fire:view__dbn_seed1_goes
+    - goes_fire:view__dbn_prod_goes
+  - - goes_fire:view__pca_goes
+    - goes_fire:view__dbn_prod_goes
+  - - goes_fire:view__conv_dbn_goes
+    - goes_fire:view__dbn_prod_goes
+  - - goes_fire:view__byol_goes
+    - goes_fire:view__dbn_prod_goes
+  - - goes_fire:view__ijepa_goes
+    - goes_fire:view__dbn_prod_goes
+  - - goes_fire:view__mae_goes
+    - goes_fire:view__dbn_prod_goes
+  - - goes_fire:view__dbn_seed1_goes
+    - goes_fire:view__dbn_win_goes
+  - - tempo_fire:view__dbn_win_tempo
+    - tempo_fire:view__dbn_prod_tempo
+  - - tempo_fire:view__dbn_seed1_tempo
+    - tempo_fire:view__dbn_prod_tempo
+  - - tempo_fire:view__pca_tempo
+    - tempo_fire:view__dbn_prod_tempo
+  - - tempo_fire:view__conv_dbn_tempo
+    - tempo_fire:view__dbn_prod_tempo
+  - - tempo_fire:view__byol_tempo
+    - tempo_fire:view__dbn_prod_tempo
+  - - tempo_fire:view__ijepa_tempo
+    - tempo_fire:view__dbn_prod_tempo
+  - - tempo_fire:view__mae_tempo
+    - tempo_fire:view__dbn_prod_tempo
+  - - tempo_fire:view__dbn_seed1_tempo
+    - tempo_fire:view__dbn_win_tempo
+  - - cross:view__dbn_prod_tempo
+    - cross:view__dbn_prod_goes
+  - - cross:view__dbn_win_tempo
+    - cross:view__dbn_win_goes
+  - - cross:view__dbn_seed1_tempo
+    - cross:view__dbn_seed1_goes
+  - - cross:view__pca_tempo
+    - cross:view__pca_goes
+  - - cross:view__conv_dbn_tempo
+    - cross:view__conv_dbn_goes
+  - - cross:view__byol_tempo
+    - cross:view__byol_goes
+  - - cross:view__ijepa_tempo
+    - cross:view__ijepa_goes
+  - - cross:view__mae_tempo
+    - cross:view__mae_goes
+  - - cross_fire:view__dbn_prod_tempo
+    - cross_fire:view__dbn_prod_goes
+  - - cross_fire:view__dbn_win_tempo
+    - cross_fire:view__dbn_win_goes
+  - - cross_fire:view__dbn_seed1_tempo
+    - cross_fire:view__dbn_seed1_goes
+  - - cross_fire:view__pca_tempo
+    - cross_fire:view__pca_goes
+  - - cross_fire:view__conv_dbn_tempo
+    - cross_fire:view__conv_dbn_goes
+  - - cross_fire:view__byol_tempo
+    - cross_fire:view__byol_goes
+  - - cross_fire:view__ijepa_tempo
+    - cross_fire:view__ijepa_goes
+  - - cross_fire:view__mae_tempo
+    - cross_fire:view__mae_goes
   label_pairs:
-  - ['cross:labels__dbn_prod_tempo', 'cross:labels__dbn_prod_goes']
-  - ['cross:labels__dbn_win_tempo', 'cross:labels__dbn_win_goes']
-  - ['cross:labels__dbn_seed1_tempo', 'cross:labels__dbn_seed1_goes']
-  - ['cross:labels__pca_tempo', 'cross:labels__pca_goes']
-  - ['cross:labels__conv_dbn_tempo', 'cross:labels__conv_dbn_goes']
-  - ['cross:labels__byol_tempo', 'cross:labels__byol_goes']
-  - ['cross:labels__ijepa_tempo', 'cross:labels__ijepa_goes']
-  - ['cross:labels__mae_tempo', 'cross:labels__mae_goes']
+  - - cross:labels__dbn_prod_tempo
+    - cross:labels__dbn_prod_goes
+  - - cross:labels__dbn_win_tempo
+    - cross:labels__dbn_win_goes
+  - - cross:labels__dbn_seed1_tempo
+    - cross:labels__dbn_seed1_goes
+  - - cross:labels__pca_tempo
+    - cross:labels__pca_goes
+  - - cross:labels__conv_dbn_tempo
+    - cross:labels__conv_dbn_goes
+  - - cross:labels__byol_tempo
+    - cross:labels__byol_goes
+  - - cross:labels__ijepa_tempo
+    - cross:labels__ijepa_goes
+  - - cross:labels__mae_tempo
+    - cross:labels__mae_goes
+  - - cross_fire:labels__dbn_prod_tempo
+    - cross_fire:labels__dbn_prod_goes
+  - - cross_fire:labels__dbn_win_tempo
+    - cross_fire:labels__dbn_win_goes
+  - - cross_fire:labels__dbn_seed1_tempo
+    - cross_fire:labels__dbn_seed1_goes
+  - - cross_fire:labels__pca_tempo
+    - cross_fire:labels__pca_goes
+  - - cross_fire:labels__conv_dbn_tempo
+    - cross_fire:labels__conv_dbn_goes
+  - - cross_fire:labels__byol_tempo
+    - cross_fire:labels__byol_goes
+  - - cross_fire:labels__ijepa_tempo
+    - cross_fire:labels__ijepa_goes
+  - - cross_fire:labels__mae_tempo
+    - cross_fire:labels__mae_goes
   probes:
-    views: ['goes:view__dbn_prod_goes', 'goes:view__dbn_win_goes', 'goes:view__dbn_seed1_goes', 'goes:view__pca_goes', 'goes:view__conv_dbn_goes',
-      'goes:view__byol_goes', 'goes:view__ijepa_goes', 'goes:view__mae_goes', 'tempo:view__dbn_prod_tempo', 'tempo:view__dbn_win_tempo',
-      'tempo:view__dbn_seed1_tempo', 'tempo:view__pca_tempo', 'tempo:view__conv_dbn_tempo', 'tempo:view__byol_tempo', 'tempo:view__ijepa_tempo',
-      'tempo:view__mae_tempo']
-    targets: ['goes:target__solar_zenith', 'goes:target__local_solar_hour', 'goes:target__no2_vcd', 'goes:target__no2_ecf',
-      'goes:target__firms_dist_km', 'goes:target__firms_frp_max_mw', 'goes:target__edge_km', 'goes:target__ref_primary', 'tempo:target__solar_zenith',
-      'tempo:target__local_solar_hour', 'tempo:target__no2_vcd', 'tempo:target__no2_ecf', 'tempo:target__firms_dist_km', 'tempo:target__firms_frp_max_mw',
-      'tempo:target__edge_km', 'tempo:target__ref_primary']
+    views:
+    - goes:view__dbn_prod_goes
+    - goes:view__dbn_win_goes
+    - goes:view__dbn_seed1_goes
+    - goes:view__pca_goes
+    - goes:view__conv_dbn_goes
+    - goes:view__byol_goes
+    - goes:view__ijepa_goes
+    - goes:view__mae_goes
+    - tempo:view__dbn_prod_tempo
+    - tempo:view__dbn_win_tempo
+    - tempo:view__dbn_seed1_tempo
+    - tempo:view__pca_tempo
+    - tempo:view__conv_dbn_tempo
+    - tempo:view__byol_tempo
+    - tempo:view__ijepa_tempo
+    - tempo:view__mae_tempo
+    - goes_fire:view__dbn_prod_goes
+    - goes_fire:view__dbn_win_goes
+    - goes_fire:view__dbn_seed1_goes
+    - goes_fire:view__pca_goes
+    - goes_fire:view__conv_dbn_goes
+    - goes_fire:view__byol_goes
+    - goes_fire:view__ijepa_goes
+    - goes_fire:view__mae_goes
+    - tempo_fire:view__dbn_prod_tempo
+    - tempo_fire:view__dbn_win_tempo
+    - tempo_fire:view__dbn_seed1_tempo
+    - tempo_fire:view__pca_tempo
+    - tempo_fire:view__conv_dbn_tempo
+    - tempo_fire:view__byol_tempo
+    - tempo_fire:view__ijepa_tempo
+    - tempo_fire:view__mae_tempo
+    targets:
+    - goes:target__solar_zenith
+    - goes:target__local_solar_hour
+    - goes:target__no2_vcd
+    - goes:target__no2_ecf
+    - goes:target__firms_dist_km
+    - goes:target__firms_frp_max_mw
+    - goes:target__edge_km
+    - goes:target__ref_primary
+    - tempo:target__solar_zenith
+    - tempo:target__local_solar_hour
+    - tempo:target__no2_vcd
+    - tempo:target__no2_ecf
+    - tempo:target__firms_dist_km
+    - tempo:target__firms_frp_max_mw
+    - tempo:target__edge_km
+    - tempo:target__ref_primary
+    - goes_fire:target__solar_zenith
+    - goes_fire:target__local_solar_hour
+    - goes_fire:target__no2_vcd
+    - goes_fire:target__no2_ecf
+    - goes_fire:target__firms_dist_km
+    - goes_fire:target__firms_frp_max_mw
+    - goes_fire:target__edge_km
+    - goes_fire:target__ref_primary
+    - tempo_fire:target__solar_zenith
+    - tempo_fire:target__local_solar_hour
+    - tempo_fire:target__no2_vcd
+    - tempo_fire:target__no2_ecf
+    - tempo_fire:target__firms_dist_km
+    - tempo_fire:target__firms_frp_max_mw
+    - tempo_fire:target__edge_km
+    - tempo_fire:target__ref_primary
   contrasts:
   - name: pca_goes_vs_seed_floor_linear_cka
     metric: linear_cka
-    pair_1: ['goes:view__pca_goes', 'goes:view__dbn_win_goes']
-    pair_2: ['goes:view__dbn_seed1_goes', 'goes:view__dbn_win_goes']
+    pair_1:
+    - goes:view__pca_goes
+    - goes:view__dbn_win_goes
+    pair_2:
+    - goes:view__dbn_seed1_goes
+    - goes:view__dbn_win_goes
   - name: pca_goes_vs_seed_floor_procrustes
     metric: procrustes
-    pair_1: ['goes:view__pca_goes', 'goes:view__dbn_win_goes']
-    pair_2: ['goes:view__dbn_seed1_goes', 'goes:view__dbn_win_goes']
+    pair_1:
+    - goes:view__pca_goes
+    - goes:view__dbn_win_goes
+    pair_2:
+    - goes:view__dbn_seed1_goes
+    - goes:view__dbn_win_goes
   - name: conv_dbn_goes_vs_seed_floor_linear_cka
     metric: linear_cka
-    pair_1: ['goes:view__conv_dbn_goes', 'goes:view__dbn_win_goes']
-    pair_2: ['goes:view__dbn_seed1_goes', 'goes:view__dbn_win_goes']
+    pair_1:
+    - goes:view__conv_dbn_goes
+    - goes:view__dbn_win_goes
+    pair_2:
+    - goes:view__dbn_seed1_goes
+    - goes:view__dbn_win_goes
   - name: conv_dbn_goes_vs_seed_floor_procrustes
     metric: procrustes
-    pair_1: ['goes:view__conv_dbn_goes', 'goes:view__dbn_win_goes']
-    pair_2: ['goes:view__dbn_seed1_goes', 'goes:view__dbn_win_goes']
+    pair_1:
+    - goes:view__conv_dbn_goes
+    - goes:view__dbn_win_goes
+    pair_2:
+    - goes:view__dbn_seed1_goes
+    - goes:view__dbn_win_goes
   - name: byol_goes_vs_seed_floor_linear_cka
     metric: linear_cka
-    pair_1: ['goes:view__byol_goes', 'goes:view__dbn_win_goes']
-    pair_2: ['goes:view__dbn_seed1_goes', 'goes:view__dbn_win_goes']
+    pair_1:
+    - goes:view__byol_goes
+    - goes:view__dbn_win_goes
+    pair_2:
+    - goes:view__dbn_seed1_goes
+    - goes:view__dbn_win_goes
   - name: byol_goes_vs_seed_floor_procrustes
     metric: procrustes
-    pair_1: ['goes:view__byol_goes', 'goes:view__dbn_win_goes']
-    pair_2: ['goes:view__dbn_seed1_goes', 'goes:view__dbn_win_goes']
+    pair_1:
+    - goes:view__byol_goes
+    - goes:view__dbn_win_goes
+    pair_2:
+    - goes:view__dbn_seed1_goes
+    - goes:view__dbn_win_goes
   - name: ijepa_goes_vs_seed_floor_linear_cka
     metric: linear_cka
-    pair_1: ['goes:view__ijepa_goes', 'goes:view__dbn_win_goes']
-    pair_2: ['goes:view__dbn_seed1_goes', 'goes:view__dbn_win_goes']
+    pair_1:
+    - goes:view__ijepa_goes
+    - goes:view__dbn_win_goes
+    pair_2:
+    - goes:view__dbn_seed1_goes
+    - goes:view__dbn_win_goes
   - name: ijepa_goes_vs_seed_floor_procrustes
     metric: procrustes
-    pair_1: ['goes:view__ijepa_goes', 'goes:view__dbn_win_goes']
-    pair_2: ['goes:view__dbn_seed1_goes', 'goes:view__dbn_win_goes']
+    pair_1:
+    - goes:view__ijepa_goes
+    - goes:view__dbn_win_goes
+    pair_2:
+    - goes:view__dbn_seed1_goes
+    - goes:view__dbn_win_goes
   - name: mae_goes_vs_seed_floor_linear_cka
     metric: linear_cka
-    pair_1: ['goes:view__mae_goes', 'goes:view__dbn_win_goes']
-    pair_2: ['goes:view__dbn_seed1_goes', 'goes:view__dbn_win_goes']
+    pair_1:
+    - goes:view__mae_goes
+    - goes:view__dbn_win_goes
+    pair_2:
+    - goes:view__dbn_seed1_goes
+    - goes:view__dbn_win_goes
   - name: mae_goes_vs_seed_floor_procrustes
     metric: procrustes
-    pair_1: ['goes:view__mae_goes', 'goes:view__dbn_win_goes']
-    pair_2: ['goes:view__dbn_seed1_goes', 'goes:view__dbn_win_goes']
+    pair_1:
+    - goes:view__mae_goes
+    - goes:view__dbn_win_goes
+    pair_2:
+    - goes:view__dbn_seed1_goes
+    - goes:view__dbn_win_goes
   - name: pca_tempo_vs_seed_floor_linear_cka
     metric: linear_cka
-    pair_1: ['tempo:view__pca_tempo', 'tempo:view__dbn_win_tempo']
-    pair_2: ['tempo:view__dbn_seed1_tempo', 'tempo:view__dbn_win_tempo']
+    pair_1:
+    - tempo:view__pca_tempo
+    - tempo:view__dbn_win_tempo
+    pair_2:
+    - tempo:view__dbn_seed1_tempo
+    - tempo:view__dbn_win_tempo
   - name: pca_tempo_vs_seed_floor_procrustes
     metric: procrustes
-    pair_1: ['tempo:view__pca_tempo', 'tempo:view__dbn_win_tempo']
-    pair_2: ['tempo:view__dbn_seed1_tempo', 'tempo:view__dbn_win_tempo']
+    pair_1:
+    - tempo:view__pca_tempo
+    - tempo:view__dbn_win_tempo
+    pair_2:
+    - tempo:view__dbn_seed1_tempo
+    - tempo:view__dbn_win_tempo
   - name: conv_dbn_tempo_vs_seed_floor_linear_cka
     metric: linear_cka
-    pair_1: ['tempo:view__conv_dbn_tempo', 'tempo:view__dbn_win_tempo']
-    pair_2: ['tempo:view__dbn_seed1_tempo', 'tempo:view__dbn_win_tempo']
+    pair_1:
+    - tempo:view__conv_dbn_tempo
+    - tempo:view__dbn_win_tempo
+    pair_2:
+    - tempo:view__dbn_seed1_tempo
+    - tempo:view__dbn_win_tempo
   - name: conv_dbn_tempo_vs_seed_floor_procrustes
     metric: procrustes
-    pair_1: ['tempo:view__conv_dbn_tempo', 'tempo:view__dbn_win_tempo']
-    pair_2: ['tempo:view__dbn_seed1_tempo', 'tempo:view__dbn_win_tempo']
+    pair_1:
+    - tempo:view__conv_dbn_tempo
+    - tempo:view__dbn_win_tempo
+    pair_2:
+    - tempo:view__dbn_seed1_tempo
+    - tempo:view__dbn_win_tempo
   - name: byol_tempo_vs_seed_floor_linear_cka
     metric: linear_cka
-    pair_1: ['tempo:view__byol_tempo', 'tempo:view__dbn_win_tempo']
-    pair_2: ['tempo:view__dbn_seed1_tempo', 'tempo:view__dbn_win_tempo']
+    pair_1:
+    - tempo:view__byol_tempo
+    - tempo:view__dbn_win_tempo
+    pair_2:
+    - tempo:view__dbn_seed1_tempo
+    - tempo:view__dbn_win_tempo
   - name: byol_tempo_vs_seed_floor_procrustes
     metric: procrustes
-    pair_1: ['tempo:view__byol_tempo', 'tempo:view__dbn_win_tempo']
-    pair_2: ['tempo:view__dbn_seed1_tempo', 'tempo:view__dbn_win_tempo']
+    pair_1:
+    - tempo:view__byol_tempo
+    - tempo:view__dbn_win_tempo
+    pair_2:
+    - tempo:view__dbn_seed1_tempo
+    - tempo:view__dbn_win_tempo
   - name: ijepa_tempo_vs_seed_floor_linear_cka
     metric: linear_cka
-    pair_1: ['tempo:view__ijepa_tempo', 'tempo:view__dbn_win_tempo']
-    pair_2: ['tempo:view__dbn_seed1_tempo', 'tempo:view__dbn_win_tempo']
+    pair_1:
+    - tempo:view__ijepa_tempo
+    - tempo:view__dbn_win_tempo
+    pair_2:
+    - tempo:view__dbn_seed1_tempo
+    - tempo:view__dbn_win_tempo
   - name: ijepa_tempo_vs_seed_floor_procrustes
     metric: procrustes
-    pair_1: ['tempo:view__ijepa_tempo', 'tempo:view__dbn_win_tempo']
-    pair_2: ['tempo:view__dbn_seed1_tempo', 'tempo:view__dbn_win_tempo']
+    pair_1:
+    - tempo:view__ijepa_tempo
+    - tempo:view__dbn_win_tempo
+    pair_2:
+    - tempo:view__dbn_seed1_tempo
+    - tempo:view__dbn_win_tempo
   - name: mae_tempo_vs_seed_floor_linear_cka
     metric: linear_cka
-    pair_1: ['tempo:view__mae_tempo', 'tempo:view__dbn_win_tempo']
-    pair_2: ['tempo:view__dbn_seed1_tempo', 'tempo:view__dbn_win_tempo']
+    pair_1:
+    - tempo:view__mae_tempo
+    - tempo:view__dbn_win_tempo
+    pair_2:
+    - tempo:view__dbn_seed1_tempo
+    - tempo:view__dbn_win_tempo
   - name: mae_tempo_vs_seed_floor_procrustes
     metric: procrustes
-    pair_1: ['tempo:view__mae_tempo', 'tempo:view__dbn_win_tempo']
-    pair_2: ['tempo:view__dbn_seed1_tempo', 'tempo:view__dbn_win_tempo']
+    pair_1:
+    - tempo:view__mae_tempo
+    - tempo:view__dbn_win_tempo
+    pair_2:
+    - tempo:view__dbn_seed1_tempo
+    - tempo:view__dbn_win_tempo
+  - name: pca_goes_fire_vs_seed_floor_linear_cka
+    metric: linear_cka
+    pair_1:
+    - goes_fire:view__pca_goes
+    - goes_fire:view__dbn_win_goes
+    pair_2:
+    - goes_fire:view__dbn_seed1_goes
+    - goes_fire:view__dbn_win_goes
+  - name: pca_goes_fire_vs_seed_floor_procrustes
+    metric: procrustes
+    pair_1:
+    - goes_fire:view__pca_goes
+    - goes_fire:view__dbn_win_goes
+    pair_2:
+    - goes_fire:view__dbn_seed1_goes
+    - goes_fire:view__dbn_win_goes
+  - name: conv_dbn_goes_fire_vs_seed_floor_linear_cka
+    metric: linear_cka
+    pair_1:
+    - goes_fire:view__conv_dbn_goes
+    - goes_fire:view__dbn_win_goes
+    pair_2:
+    - goes_fire:view__dbn_seed1_goes
+    - goes_fire:view__dbn_win_goes
+  - name: conv_dbn_goes_fire_vs_seed_floor_procrustes
+    metric: procrustes
+    pair_1:
+    - goes_fire:view__conv_dbn_goes
+    - goes_fire:view__dbn_win_goes
+    pair_2:
+    - goes_fire:view__dbn_seed1_goes
+    - goes_fire:view__dbn_win_goes
+  - name: byol_goes_fire_vs_seed_floor_linear_cka
+    metric: linear_cka
+    pair_1:
+    - goes_fire:view__byol_goes
+    - goes_fire:view__dbn_win_goes
+    pair_2:
+    - goes_fire:view__dbn_seed1_goes
+    - goes_fire:view__dbn_win_goes
+  - name: byol_goes_fire_vs_seed_floor_procrustes
+    metric: procrustes
+    pair_1:
+    - goes_fire:view__byol_goes
+    - goes_fire:view__dbn_win_goes
+    pair_2:
+    - goes_fire:view__dbn_seed1_goes
+    - goes_fire:view__dbn_win_goes
+  - name: ijepa_goes_fire_vs_seed_floor_linear_cka
+    metric: linear_cka
+    pair_1:
+    - goes_fire:view__ijepa_goes
+    - goes_fire:view__dbn_win_goes
+    pair_2:
+    - goes_fire:view__dbn_seed1_goes
+    - goes_fire:view__dbn_win_goes
+  - name: ijepa_goes_fire_vs_seed_floor_procrustes
+    metric: procrustes
+    pair_1:
+    - goes_fire:view__ijepa_goes
+    - goes_fire:view__dbn_win_goes
+    pair_2:
+    - goes_fire:view__dbn_seed1_goes
+    - goes_fire:view__dbn_win_goes
+  - name: mae_goes_fire_vs_seed_floor_linear_cka
+    metric: linear_cka
+    pair_1:
+    - goes_fire:view__mae_goes
+    - goes_fire:view__dbn_win_goes
+    pair_2:
+    - goes_fire:view__dbn_seed1_goes
+    - goes_fire:view__dbn_win_goes
+  - name: mae_goes_fire_vs_seed_floor_procrustes
+    metric: procrustes
+    pair_1:
+    - goes_fire:view__mae_goes
+    - goes_fire:view__dbn_win_goes
+    pair_2:
+    - goes_fire:view__dbn_seed1_goes
+    - goes_fire:view__dbn_win_goes
+  - name: pca_tempo_fire_vs_seed_floor_linear_cka
+    metric: linear_cka
+    pair_1:
+    - tempo_fire:view__pca_tempo
+    - tempo_fire:view__dbn_win_tempo
+    pair_2:
+    - tempo_fire:view__dbn_seed1_tempo
+    - tempo_fire:view__dbn_win_tempo
+  - name: pca_tempo_fire_vs_seed_floor_procrustes
+    metric: procrustes
+    pair_1:
+    - tempo_fire:view__pca_tempo
+    - tempo_fire:view__dbn_win_tempo
+    pair_2:
+    - tempo_fire:view__dbn_seed1_tempo
+    - tempo_fire:view__dbn_win_tempo
+  - name: conv_dbn_tempo_fire_vs_seed_floor_linear_cka
+    metric: linear_cka
+    pair_1:
+    - tempo_fire:view__conv_dbn_tempo
+    - tempo_fire:view__dbn_win_tempo
+    pair_2:
+    - tempo_fire:view__dbn_seed1_tempo
+    - tempo_fire:view__dbn_win_tempo
+  - name: conv_dbn_tempo_fire_vs_seed_floor_procrustes
+    metric: procrustes
+    pair_1:
+    - tempo_fire:view__conv_dbn_tempo
+    - tempo_fire:view__dbn_win_tempo
+    pair_2:
+    - tempo_fire:view__dbn_seed1_tempo
+    - tempo_fire:view__dbn_win_tempo
+  - name: byol_tempo_fire_vs_seed_floor_linear_cka
+    metric: linear_cka
+    pair_1:
+    - tempo_fire:view__byol_tempo
+    - tempo_fire:view__dbn_win_tempo
+    pair_2:
+    - tempo_fire:view__dbn_seed1_tempo
+    - tempo_fire:view__dbn_win_tempo
+  - name: byol_tempo_fire_vs_seed_floor_procrustes
+    metric: procrustes
+    pair_1:
+    - tempo_fire:view__byol_tempo
+    - tempo_fire:view__dbn_win_tempo
+    pair_2:
+    - tempo_fire:view__dbn_seed1_tempo
+    - tempo_fire:view__dbn_win_tempo
+  - name: ijepa_tempo_fire_vs_seed_floor_linear_cka
+    metric: linear_cka
+    pair_1:
+    - tempo_fire:view__ijepa_tempo
+    - tempo_fire:view__dbn_win_tempo
+    pair_2:
+    - tempo_fire:view__dbn_seed1_tempo
+    - tempo_fire:view__dbn_win_tempo
+  - name: ijepa_tempo_fire_vs_seed_floor_procrustes
+    metric: procrustes
+    pair_1:
+    - tempo_fire:view__ijepa_tempo
+    - tempo_fire:view__dbn_win_tempo
+    pair_2:
+    - tempo_fire:view__dbn_seed1_tempo
+    - tempo_fire:view__dbn_win_tempo
+  - name: mae_tempo_fire_vs_seed_floor_linear_cka
+    metric: linear_cka
+    pair_1:
+    - tempo_fire:view__mae_tempo
+    - tempo_fire:view__dbn_win_tempo
+    pair_2:
+    - tempo_fire:view__dbn_seed1_tempo
+    - tempo_fire:view__dbn_win_tempo
+  - name: mae_tempo_fire_vs_seed_floor_procrustes
+    metric: procrustes
+    pair_1:
+    - tempo_fire:view__mae_tempo
+    - tempo_fire:view__dbn_win_tempo
+    pair_2:
+    - tempo_fire:view__dbn_seed1_tempo
+    - tempo_fire:view__dbn_win_tempo
   - name: dbn_win_sensor_consistency_vs_dbn_prod
     metric: linear_cka
-    pair_1: ['cross:view__dbn_win_tempo', 'cross:view__dbn_win_goes']
-    pair_2: ['cross:view__dbn_prod_tempo', 'cross:view__dbn_prod_goes']
+    pair_1:
+    - cross:view__dbn_win_tempo
+    - cross:view__dbn_win_goes
+    pair_2:
+    - cross:view__dbn_prod_tempo
+    - cross:view__dbn_prod_goes
   - name: dbn_seed1_sensor_consistency_vs_dbn_prod
     metric: linear_cka
-    pair_1: ['cross:view__dbn_seed1_tempo', 'cross:view__dbn_seed1_goes']
-    pair_2: ['cross:view__dbn_prod_tempo', 'cross:view__dbn_prod_goes']
+    pair_1:
+    - cross:view__dbn_seed1_tempo
+    - cross:view__dbn_seed1_goes
+    pair_2:
+    - cross:view__dbn_prod_tempo
+    - cross:view__dbn_prod_goes
   - name: pca_sensor_consistency_vs_dbn_prod
     metric: linear_cka
-    pair_1: ['cross:view__pca_tempo', 'cross:view__pca_goes']
-    pair_2: ['cross:view__dbn_prod_tempo', 'cross:view__dbn_prod_goes']
+    pair_1:
+    - cross:view__pca_tempo
+    - cross:view__pca_goes
+    pair_2:
+    - cross:view__dbn_prod_tempo
+    - cross:view__dbn_prod_goes
   - name: conv_dbn_sensor_consistency_vs_dbn_prod
     metric: linear_cka
-    pair_1: ['cross:view__conv_dbn_tempo', 'cross:view__conv_dbn_goes']
-    pair_2: ['cross:view__dbn_prod_tempo', 'cross:view__dbn_prod_goes']
+    pair_1:
+    - cross:view__conv_dbn_tempo
+    - cross:view__conv_dbn_goes
+    pair_2:
+    - cross:view__dbn_prod_tempo
+    - cross:view__dbn_prod_goes
   - name: byol_sensor_consistency_vs_dbn_prod
     metric: linear_cka
-    pair_1: ['cross:view__byol_tempo', 'cross:view__byol_goes']
-    pair_2: ['cross:view__dbn_prod_tempo', 'cross:view__dbn_prod_goes']
+    pair_1:
+    - cross:view__byol_tempo
+    - cross:view__byol_goes
+    pair_2:
+    - cross:view__dbn_prod_tempo
+    - cross:view__dbn_prod_goes
   - name: ijepa_sensor_consistency_vs_dbn_prod
     metric: linear_cka
-    pair_1: ['cross:view__ijepa_tempo', 'cross:view__ijepa_goes']
-    pair_2: ['cross:view__dbn_prod_tempo', 'cross:view__dbn_prod_goes']
+    pair_1:
+    - cross:view__ijepa_tempo
+    - cross:view__ijepa_goes
+    pair_2:
+    - cross:view__dbn_prod_tempo
+    - cross:view__dbn_prod_goes
   - name: mae_sensor_consistency_vs_dbn_prod
     metric: linear_cka
-    pair_1: ['cross:view__mae_tempo', 'cross:view__mae_goes']
-    pair_2: ['cross:view__dbn_prod_tempo', 'cross:view__dbn_prod_goes']
-  resume: {check_config: true}
+    pair_1:
+    - cross:view__mae_tempo
+    - cross:view__mae_goes
+    pair_2:
+    - cross:view__dbn_prod_tempo
+    - cross:view__dbn_prod_goes
+  - name: dbn_win_sensor_consistency_fire_vs_dbn_prod
+    metric: linear_cka
+    pair_1:
+    - cross_fire:view__dbn_win_tempo
+    - cross_fire:view__dbn_win_goes
+    pair_2:
+    - cross_fire:view__dbn_prod_tempo
+    - cross_fire:view__dbn_prod_goes
+  - name: dbn_seed1_sensor_consistency_fire_vs_dbn_prod
+    metric: linear_cka
+    pair_1:
+    - cross_fire:view__dbn_seed1_tempo
+    - cross_fire:view__dbn_seed1_goes
+    pair_2:
+    - cross_fire:view__dbn_prod_tempo
+    - cross_fire:view__dbn_prod_goes
+  - name: pca_sensor_consistency_fire_vs_dbn_prod
+    metric: linear_cka
+    pair_1:
+    - cross_fire:view__pca_tempo
+    - cross_fire:view__pca_goes
+    pair_2:
+    - cross_fire:view__dbn_prod_tempo
+    - cross_fire:view__dbn_prod_goes
+  - name: conv_dbn_sensor_consistency_fire_vs_dbn_prod
+    metric: linear_cka
+    pair_1:
+    - cross_fire:view__conv_dbn_tempo
+    - cross_fire:view__conv_dbn_goes
+    pair_2:
+    - cross_fire:view__dbn_prod_tempo
+    - cross_fire:view__dbn_prod_goes
+  - name: byol_sensor_consistency_fire_vs_dbn_prod
+    metric: linear_cka
+    pair_1:
+    - cross_fire:view__byol_tempo
+    - cross_fire:view__byol_goes
+    pair_2:
+    - cross_fire:view__dbn_prod_tempo
+    - cross_fire:view__dbn_prod_goes
+  - name: ijepa_sensor_consistency_fire_vs_dbn_prod
+    metric: linear_cka
+    pair_1:
+    - cross_fire:view__ijepa_tempo
+    - cross_fire:view__ijepa_goes
+    pair_2:
+    - cross_fire:view__dbn_prod_tempo
+    - cross_fire:view__dbn_prod_goes
+  - name: mae_sensor_consistency_fire_vs_dbn_prod
+    metric: linear_cka
+    pair_1:
+    - cross_fire:view__mae_tempo
+    - cross_fire:view__mae_goes
+    pair_2:
+    - cross_fire:view__dbn_prod_tempo
+    - cross_fire:view__dbn_prod_goes
+  resume:
+    check_config: true
