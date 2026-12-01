@@ -48,8 +48,25 @@ Config (YAML, top-level key paired_views):
     cross_domain: [{view: a:view__x, fit_domain: s3a, apply_domain: s3b, targets: [...]}]
   contrasts: [{name: shared_vs_separate, metric: linear_cka, pair_1: [..], pair_2: [..]}]   # linear_cka | procrustes
   resume: {check_config: true}
+  # optional: views and pairs from a metadata table (one row per view; columns ref, input, path, ...)
+  meta_csv: /path/views.csv               # inputs default to its (input, path) columns
+  pair_sets:                              # appended to pairs (pairs: [] to use only pair sets)
+    - {name: cross_angle, select: {layer: d1, dataset: test, member: -1}, same: [layer], differ: [tag]}
+  relative:                               # relative / relative-geodesic representations on shared anchor rows
+    pairs: pairwise                       # or explicit [[a, b], ...]
+    kinds: [cos, euc, geo_euc]            # relative_geodesics.REPRESENTATIONS (as geodesic_compare)
+    n_anchors: 256, anchor_scheme: uniform, max_rows: 2000, steps: 30, device: null
+    decoder: {labels: labels__cot_bin, epochs: 10, hidden_dim: 500}   # per-view head (non-anchor rows), geo_* only
+  covariates:                             # Mantel-style association of a pair metric with view attributes
+    metric: linear_cka
+    strata: [layer, dataset]              # separate test per stratum (attributes from meta_csv)
+    terms: [{name: d_vza, column: vza, op: absdiff}, {name: same_sign, column: vza, op: same_sign}]
+    n_perm: 999
 
 Outputs (out_dir): pairwise.csv, label_agreement.csv, probes.csv, transfer.csv, contrasts.csv,
+relative.csv (geodesic_compare's mean_cosine_between_representations and
+pairwise_distance_spearman, plus top-1 / MRR retrieval and CKA of the relative representations,
+with block-bootstrap intervals), covariates.csv (Mantel r and permutation p),
 bootstrap_draws.npz (per-draw values, for later contrasts) and run_state markers
 (one unit per output table; a rerun recomputes only missing or changed units).
 
@@ -334,11 +351,60 @@ def _ci(draws: np.ndarray, level: float = 0.95) -> Tuple[float, float]:
     return float(np.quantile(d, a)), float(np.quantile(d, 1 - a))
 
 
+def _match(df: pd.DataFrame, select: Optional[Dict[str, Any]]) -> pd.DataFrame:
+    m = np.ones(len(df), bool)
+    for col, val in (select or {}).items():
+        if col not in df.columns:
+            raise KeyError(f"pair_sets: column {col!r} not in meta table")
+        vals = val if isinstance(val, (list, tuple)) else [val]
+        m &= df[col].astype(str).isin([str(v) for v in vals]).to_numpy()
+    return df[m]
+
+
+def pairs_from_meta(meta: pd.DataFrame, spec: Dict[str, Any], ref_col: str = "ref") -> List[Tuple[str, str]]:
+    """Pairs of view refs from a metadata table.
+
+    select:  {column: value | [values]} filter applied to both sides (select_a / select_b override)
+    same:    columns that must be equal within a pair
+    differ:  columns that must differ within a pair
+    ordered: keep (a, b) and (b, a) (default false: unordered, a before b in table order)
+    """
+    a_df = _match(meta, {**(spec.get("select") or {}), **(spec.get("select_a") or {})})
+    b_df = _match(meta, {**(spec.get("select") or {}), **(spec.get("select_b") or {})})
+    same, differ = list(spec.get("same") or []), list(spec.get("differ") or [])
+    ordered = bool(spec.get("ordered", False)) or bool(spec.get("select_a") or spec.get("select_b"))
+    pos = {r: i for i, r in enumerate(meta[ref_col].astype(str))}
+    out, seen = [], set()
+    for _, ra in a_df.iterrows():
+        for _, rb in b_df.iterrows():
+            a, b = str(ra[ref_col]), str(rb[ref_col])
+            if a == b:
+                continue
+            if any(str(ra[c]) != str(rb[c]) for c in same) or any(str(ra[c]) == str(rb[c]) for c in differ):
+                continue
+            key = (a, b) if ordered else tuple(sorted((a, b), key=lambda r: pos[r]))
+            if key not in seen:
+                seen.add(key)
+                out.append(key)
+    return out
+
+
 def _pairs(cfg: Dict[str, Any], reg: Registry) -> List[Tuple[str, str]]:
-    p = cfg.get("pairs", "all")
-    if p == "all":
-        return list(itertools.combinations(reg.all_views(), 2))
-    return [tuple(x) for x in p]
+    p = cfg.get("pairs", [] if cfg.get("pair_sets") else "all")
+    out = list(itertools.combinations(reg.all_views(), 2)) if p == "all" else [tuple(x) for x in (p or [])]
+    meta = cfg.get("_meta")
+    for spec in cfg.get("pair_sets") or []:
+        if meta is None:
+            raise ValueError("pair_sets needs meta_csv")
+        got = pairs_from_meta(meta, spec, cfg.get("meta_ref_col", "ref"))
+        logger.info("pair set %s: %d pairs", spec.get("name", "?"), len(got))
+        out += got
+    seen, uniq = set(), []
+    for x in out:
+        if x not in seen:
+            seen.add(x)
+            uniq.append(x)
+    return uniq
 
 
 def run_pairwise(cfg, reg, seed, n_boot) -> Tuple[pd.DataFrame, Dict[str, np.ndarray]]:
@@ -473,18 +539,278 @@ def run_contrasts(cfg, reg, seed, n_boot) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+# ----------------------------------------------------------------------------- relative representations
+def _row_cos(A: np.ndarray, B: np.ndarray) -> np.ndarray:
+    A = A / (np.linalg.norm(A, axis=1, keepdims=True) + 1e-12)
+    B = B / (np.linalg.norm(B, axis=1, keepdims=True) + 1e-12)
+    return np.sum(A * B, 1)
+
+
+def retrieval_scores(A: np.ndarray, B: np.ndarray) -> Dict[str, float]:
+    """Row i of A should retrieve row i of B (cosine): top-1 accuracy and mean reciprocal rank."""
+    An = A / (np.linalg.norm(A, axis=1, keepdims=True) + 1e-12)
+    Bn = B / (np.linalg.norm(B, axis=1, keepdims=True) + 1e-12)
+    S = An @ Bn.T
+    rank = (S > np.diag(S)[:, None]).sum(1) + 1
+    return {"top1": float(np.mean(rank == 1)), "mrr": float(np.mean(1.0 / rank))}
+
+
+def _labels_for(reg: Registry, ref: str, name: Optional[str]) -> Optional[str]:
+    if not name:
+        return None
+    inp = reg.split(ref)[0]
+    nm = name if name.startswith(LABELS) else LABELS + name
+    return f"{inp}:{nm}" if nm in reg.b[inp].arrays else None
+
+
+def run_relative(cfg, reg, seed, n_boot) -> pd.DataFrame:
+    """Compare two views through their relative representations on the same anchor rows.
+
+    Paired-views counterpart of ``geodesic_compare`` (same representations, anchor selection,
+    decoder and metric names) for bundles instead of the embedding cache: anchors are shared
+    rows, so both views' relative coordinates live in one A-dimensional space and can be compared
+    row by row (Moschella et al. 2023). geo_* kinds use the pullback metric of a per-view
+    classifier head fitted on the non-anchor rows (Yu et al. 2025). Adds top-1 / MRR retrieval,
+    CKA of the relative representations and block-bootstrap intervals."""
+    from reptaxonomy.intercompare import relative_geodesics as rg
+    from reptaxonomy.intercompare.geodesic_compare import _torch_device, pairwise_geometry_similarity
+    rc = cfg.get("relative") or {}
+    pairs = rc.get("pairs", "pairwise")
+    pairs = _pairs(cfg, reg) if pairs in ("pairwise", None) else [tuple(x) for x in pairs]
+    kinds = list(rc.get("kinds", rc.get("representation", ["cos", "euc"])))
+    if isinstance(kinds, str):
+        kinds = [k.strip() for k in kinds.split(",")]
+    bad = [k for k in kinds if k not in rg.REPRESENTATIONS]
+    if bad:
+        raise ValueError(f"relative: unknown representation(s) {bad}; choose from {rg.REPRESENTATIONS}")
+    dc = rc.get("decoder") or {}
+    nb = int(rc.get("n_boot", min(n_boot, 100)))
+    steps = int(rc.get("steps", 30))
+    device = _torch_device({"device": rc.get("device")})
+    rows = []
+    for a, b in pairs:
+        la, lb = _labels_for(reg, a, dc.get("labels")), _labels_for(reg, b, dc.get("labels"))
+        refs = [a, b] + ([la, lb] if la and lb else [])
+        try:
+            arrs, _, groups, _ = reg.aligned(refs)
+        except (KeyError, ValueError) as e:
+            rows.append({"view_a": a, "view_b": b, "error": repr(e)})
+            continue
+        X, Y = arrs[0], arrs[1]
+        ok = finite_rows(X, Y)
+        if len(arrs) == 4:
+            ok &= (arrs[2] >= 0) & (arrs[3] >= 0)
+        X, Y, g = X[ok].astype(np.float64), Y[ok].astype(np.float64), groups[ok]
+        lab = [x[ok] for x in arrs[2:]]
+        sub = subsample_by_group(g, int(rc.get("max_rows", rc.get("max_samples", 2000))), seed)
+        X, Y, g, lab = X[sub], Y[sub], g[sub], [x[sub] for x in lab]
+        if len(X) < 20:
+            rows.append({"view_a": a, "view_b": b, "n_rows": len(X), "error": "too few rows"})
+            continue
+        Xs, Ys = _standardize(X), _standardize(Y)
+        scheme = str(rc.get("anchor_scheme", "uniform")).lower()
+        # uniform anchors do not depend on either geometry; fps / kmeans are picked in view a's space
+        anchors = rg.select_anchors(Xs, int(rc.get("n_anchors", 256)), scheme, seed)
+        fit = np.ones(len(Xs), bool)
+        fit[anchors] = False
+        decs: Dict[str, Any] = {}
+        for kind in kinds:
+            rec = {"view_a": a, "view_b": b, "representation": kind, "n_rows": len(X), "n_anchors": len(anchors),
+                   "anchor_scheme": scheme, "n_groups": int(pd.Series(g).nunique()),
+                   "steps": steps if kind in rg.NEEDS_DECODER else None}
+            try:
+                if kind in rg.NEEDS_DECODER:
+                    if not lab:
+                        raise ValueError("geo_* representations need decoder.labels present in both inputs")
+                    if not decs:
+                        kw = dict(hidden_dim=int(dc.get("hidden_dim", 500)), epochs=int(dc.get("epochs", 10)),
+                                  lr=float(dc.get("lr", 5e-4)), batch_size=int(dc.get("batch_size", 64)),
+                                  seed=seed, device=device)
+                        decs["a"], ia = rg.train_decoder(Xs[fit], lab[0][fit], **kw)
+                        decs["b"], ib = rg.train_decoder(Ys[fit], lab[1][fit], **kw)
+                        decs["info"] = (ia["decoder_val_accuracy"], ib["decoder_val_accuracy"])
+                    rec["decoder_val_accuracy_a"], rec["decoder_val_accuracy_b"] = decs["info"]
+                ra, sa = rg.relative_representation(kind, Xs, anchors, decs.get("a"), device=device, steps=steps)
+                rb, sb = rg.relative_representation(kind, Ys, anchors, decs.get("b"), device=device, steps=steps)
+                rec["anchor_std_a"], rec["anchor_std_b"] = sa, sb
+            except Exception as e:  # noqa: BLE001 - recorded per row
+                rows.append({**rec, "error": repr(e)})
+                continue
+            geo = pairwise_geometry_similarity(ra, rb)
+            rec.update(geo)
+            rec["rel_cka"] = linear_cka(ra, rb)
+            if ra.shape[1] == rb.shape[1]:
+                rec.update(retrieval_scores(ra, rb))
+                cos = _row_cos(ra, rb)
+                d_cos, d_cka = [], []
+                for ix in block_bootstrap(g, nb, seed):
+                    d_cos.append(float(np.mean(cos[ix])))
+                    d_cka.append(linear_cka(ra[ix], rb[ix]))
+                rec["mean_cosine_lo95"], rec["mean_cosine_hi95"] = _ci(np.array(d_cos))
+                rec["rel_cka_lo95"], rec["rel_cka_hi95"] = _ci(np.array(d_cka))
+            rows.append(rec)
+            logger.info("relative %s %s vs %s: cos %.3f", kind, a, b, rec["mean_cosine_between_representations"])
+    return pd.DataFrame(rows)
+
+
+# ----------------------------------------------------------------------------- covariates (Mantel)
+def _term(op: str, x, y) -> float:
+    if op == "absdiff":
+        return abs(float(x) - float(y))
+    if op == "diff":
+        return float(x) - float(y)
+    if op == "same":
+        return float(str(x) == str(y))
+    if op == "same_sign":
+        return float(np.sign(float(x)) == np.sign(float(y)))
+    if op == "sum":
+        return float(x) + float(y)
+    raise ValueError(f"unknown covariate op {op!r}")
+
+
+def mantel(M: np.ndarray, C: np.ndarray, n_perm: int = 999, seed: int = 0) -> Tuple[float, float, int]:
+    """Spearman r between the off-diagonal entries of two symmetric matrices (NaN = missing) and a
+    permutation p-value from joint row/column permutations of C."""
+    from scipy.stats import rankdata
+    iu = np.triu_indices(len(M), 1)
+    def r(Cp):
+        a, b = M[iu], Cp[iu]
+        ok = np.isfinite(a) & np.isfinite(b)
+        if ok.sum() < 4 or np.std(a[ok]) == 0 or np.std(b[ok]) == 0:
+            return np.nan, int(ok.sum())
+        return float(np.corrcoef(rankdata(a[ok]), rankdata(b[ok]))[0, 1]), int(ok.sum())
+    r0, n = r(C)
+    if not np.isfinite(r0):
+        return r0, np.nan, n
+    rng = np.random.default_rng(seed)
+    cnt = 0
+    for _ in range(int(n_perm)):
+        p = rng.permutation(len(M))
+        rp, _ = r(C[np.ix_(p, p)])
+        cnt += int(np.isfinite(rp) and abs(rp) >= abs(r0))
+    return r0, (cnt + 1) / (int(n_perm) + 1), n
+
+
+def run_covariates(cfg, pairwise: pd.DataFrame, relative: Optional[pd.DataFrame], seed) -> pd.DataFrame:
+    cc = cfg.get("covariates") or {}
+    meta = cfg.get("_meta")
+    if meta is None:
+        raise ValueError("covariates needs meta_csv")
+    ref_col = cfg.get("meta_ref_col", "ref")
+    mt = meta.set_index(meta[ref_col].astype(str))
+    metric = cc.get("metric", "linear_cka")
+    src = pairwise
+    if metric not in pairwise.columns and relative is not None and metric in relative.columns:
+        src = relative[relative["representation"] == cc.get("representation", "cos")]
+    if metric not in src.columns:
+        raise KeyError(f"covariates: metric {metric!r} not in pairwise/relative tables")
+    src = src[src["view_a"].isin(mt.index) & src["view_b"].isin(mt.index)].dropna(subset=[metric])
+    strata = list(cc.get("strata") or [])
+    rows = []
+    sa = mt.loc[src["view_a"], strata].astype(str).agg("|".join, axis=1).to_numpy() if strata else np.array(["all"] * len(src))
+    sb = mt.loc[src["view_b"], strata].astype(str).agg("|".join, axis=1).to_numpy() if strata else sa
+    src = src[sa == sb].assign(_stratum=sa[sa == sb])
+    for stratum, df in src.groupby("_stratum"):
+        views = sorted(set(df["view_a"]) | set(df["view_b"]))
+        if len(views) < 4:
+            continue
+        ix = {v: i for i, v in enumerate(views)}
+        M = np.full((len(views),) * 2, np.nan)
+        for va, vb, val in zip(df["view_a"], df["view_b"], df[metric]):
+            M[ix[va], ix[vb]] = M[ix[vb], ix[va]] = val
+        for t in cc.get("terms") or []:
+            C = np.full_like(M, np.nan)
+            for va in views:
+                for vb in views:
+                    if va != vb:
+                        try:
+                            C[ix[va], ix[vb]] = _term(t.get("op", "absdiff"), mt.at[va, t["column"]], mt.at[vb, t["column"]])
+                        except (ValueError, TypeError, KeyError):
+                            pass
+            r0, p, n = mantel(M, C, int(cc.get("n_perm", 999)), seed)
+            rows.append({"stratum": stratum, "metric": metric, "term": t.get("name", t["column"]),
+                         "column": t["column"], "op": t.get("op", "absdiff"), "n_views": len(views),
+                         "n_pairs": n, "mantel_r": r0, "p_perm": p})
+    return pd.DataFrame(rows)
+
+
 # ----------------------------------------------------------------------------- driver
-UNITS = ("pairwise", "label_agreement", "probes", "transfer", "contrasts")
+UNITS = ("pairwise", "label_agreement", "probes", "transfer", "contrasts", "relative", "covariates")
+
+
+def _prepare(pv: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve meta_csv: default inputs from its (input, path) columns; skip missing bundles."""
+    pv = dict(pv)
+    if pv.get("meta_csv"):
+        meta = pd.read_csv(pv["meta_csv"])
+        sel = pv.get("meta_select")
+        if sel:
+            meta = _match(meta, sel)
+        if not pv.get("inputs"):
+            pv["inputs"] = dict(meta.drop_duplicates("input")[["input", "path"]].astype(str).itertuples(index=False))
+        pv["_meta"] = meta
+    missing = {n: p for n, p in (pv.get("inputs") or {}).items() if not os.path.exists(p)}
+    for n, p in missing.items():
+        logger.warning("[WARN] skip input %s: missing %s", n, p)
+    pv["inputs"] = {n: p for n, p in pv["inputs"].items() if n not in missing}
+    if "_meta" in pv:
+        m = pv["_meta"]
+        pv["_meta"] = m[m["input"].astype(str).isin(pv["inputs"])] if "input" in m.columns else m
+    return pv
+
+
+def _drop_unresolvable(pv: Dict[str, Any], reg: "Registry") -> Dict[str, Any]:
+    """Drop explicit pairs / probes / transfers / contrasts whose refs are not in the loaded inputs."""
+    def ok(ref):
+        try:
+            n, k = Registry.split(ref)
+        except ValueError:
+            return False
+        return n in reg.b and k in reg.b[n].arrays
+    def keep(items, refs_of, what):
+        out = []
+        for it in items or []:
+            bad = [r for r in refs_of(it) if not ok(r)]
+            if bad:
+                logger.warning("[WARN] skip %s: unresolved %s", what, bad[:2])
+            else:
+                out.append(it)
+        return out
+    pv = dict(pv)
+    if isinstance(pv.get("pairs"), list):
+        pv["pairs"] = keep(pv["pairs"], list, "pair")
+    if pv.get("label_pairs"):
+        pv["label_pairs"] = keep(pv["label_pairs"], list, "label pair")
+    if pv.get("probes"):
+        pr = dict(pv["probes"])
+        pr["views"] = keep(pr.get("views"), lambda v: [v], "probe view")
+        pr["targets"] = keep(pr.get("targets"), lambda v: [v], "probe target")
+        pv["probes"] = pr
+    if pv.get("transfer"):
+        tr = dict(pv["transfer"])
+        tr["cross_view"] = keep(tr.get("cross_view"), lambda s: [s["fit"], s["apply"], *s["targets"]], "transfer")
+        tr["cross_domain"] = keep(tr.get("cross_domain"), lambda s: [s["view"], *s["targets"]], "transfer")
+        pv["transfer"] = tr
+    if pv.get("contrasts"):
+        pv["contrasts"] = keep(pv["contrasts"], lambda c: [*c["pair_1"], *c["pair_2"]], "contrast")
+    rel = pv.get("relative")
+    if rel and isinstance(rel.get("pairs"), list):
+        pv["relative"] = {**rel, "pairs": keep(rel["pairs"], list, "relative pair")}
+    return pv
 
 
 def run_paired_views(cfg: Dict[str, Any]) -> Dict[str, pd.DataFrame]:
-    pv = cfg.get("paired_views", cfg)
+    pv = _prepare(cfg.get("paired_views", cfg))
     out_dir = pv["out_dir"]
     os.makedirs(out_dir, exist_ok=True)
     seed = int((pv.get("bootstrap") or {}).get("seed", 0))
     n_boot = int((pv.get("bootstrap") or {}).get("n", 200))
     check = bool((pv.get("resume") or {}).get("check_config", True))
+    if not pv["inputs"]:
+        logger.warning("[WARN] no inputs available; nothing to do")
+        return {}
     reg = Registry(pv["inputs"])
+    pv = _drop_unresolvable(pv, reg)
     stamps = {n: rs.file_stamp(p) for n, p in pv["inputs"].items()}
     results = {}
     for unit in UNITS:
@@ -496,12 +822,19 @@ def run_paired_views(cfg: Dict[str, Any]) -> Dict[str, pd.DataFrame]:
             continue
         if unit == "contrasts" and not pv.get("contrasts"):
             continue
-        fp = rs.fingerprint(unit, {k: v for k, v in pv.items() if k not in ("out_dir", "resume")}, stamps)
+        if unit in ("relative", "covariates") and not pv.get(unit):
+            continue
+        if unit == "covariates" and "pairwise" not in results:
+            continue
+        fp = rs.fingerprint(unit, {k: v for k, v in pv.items() if k not in ("out_dir", "resume", "_meta")}, stamps)
         path = os.path.join(out_dir, f"{unit}.csv")
         mk = rs.read_marker(out_dir, unit)
         if mk and os.path.exists(path) and (not check or mk.get("fingerprint") == fp):
             logger.info("%s: done (marker)", unit)
-            results[unit] = pd.read_csv(path)
+            try:
+                results[unit] = pd.read_csv(path)
+            except pd.errors.EmptyDataError:          # unit finished with no rows (e.g. no pairs)
+                results[unit] = pd.DataFrame()
             continue
         try:
             if unit == "pairwise":
@@ -515,8 +848,12 @@ def run_paired_views(cfg: Dict[str, Any]) -> Dict[str, pd.DataFrame]:
                 df = run_probes(pv, reg, seed)
             elif unit == "transfer":
                 df = run_transfer(pv, reg, seed)
-            else:
+            elif unit == "contrasts":
                 df = run_contrasts(pv, reg, seed, n_boot)
+            elif unit == "relative":
+                df = run_relative(pv, reg, seed, n_boot)
+            else:
+                df = run_covariates(pv, results["pairwise"], results.get("relative"), seed)
         except Exception as e:
             rs.mark_failed(out_dir, unit, error=repr(e))
             raise
