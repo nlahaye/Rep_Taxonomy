@@ -36,7 +36,10 @@ require_gfmtools()
 # Always present in gfmtools >= 0.2.0 (no optional dependencies).
 from gfmtools.models.croma import CROMAEncoder
 from gfmtools.models.dofa import DofaEncoder
-from gfmtools.models.precomputed_embeddings import PrecomputedEmbeddings
+try:  # gfmtools <= 0.2.0
+    from gfmtools.models.precomputed_embeddings import PrecomputedEmbeddings
+except ImportError:  # upstream main: model removed; rep_taxonomy keeps the pass-through encoder
+    from reptaxonomy.gfm.precomputed import PrecomputedEmbeddings
 from gfmtools.models.prithvi import PrithviEncoder, PrithviEO1_Weights, PrithviEO2_Weights
 from gfmtools.models.resnet import ResNetEncoder
 from gfmtools.models.swin import SwinEncoder
@@ -658,7 +661,7 @@ def build_model_bundle(model_spec: ModelInitSpec, dataset_bundle: DatasetBundle)
         wavelengths = model_spec.extra.get("wavelengths", infer_dofa_wavelengths(ds))
         model_cls = DofaEncoder
         model_kwargs = {
-            "weights": model_spec.weights or "\.\./checkpoints/dofa/",
+            "weights": model_spec.weights or "../checkpoints/dofa/",
             "configuration": model_spec.variant or "base",
             "wavelengths": wavelengths,
             "image_size": model_spec.extra.get("image_size", 224),

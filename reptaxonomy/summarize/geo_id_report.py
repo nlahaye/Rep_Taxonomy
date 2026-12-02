@@ -43,7 +43,14 @@ PRETTY = {
 }
 
 
+PRETTY.update({"prithvi_eo2__eo_2_0_300m": "Prithvi-EO2", "olmoearth_v1_base": "OlmoEarth-base"})
+
+
 def pretty(m: str) -> str:
+    from reptaxonomy.gfm.catalog import split_random_init
+    key, seed = split_random_init(m)
+    if seed is not None:
+        return f"{PRETTY.get(key, key)}-rand" + ("" if seed == 42 else f"{seed}")
     return PRETTY.get(m, m)
 
 

@@ -19,6 +19,10 @@ Model names
 -----------
 * ``<arch>__<weights_lower>``        e.g. ``resnet50__sentinel2_all_moco``
 * ``<arch>__scratch``                random-init negative control (S2-native bands)
+* ``<key>__randinit[_s<seed>]``      matched random-initialisation twin of ``<key>``: same
+                                      architecture, input bands, band plan and preprocessing
+                                      as the pretrained encoder; every trainable weight re-drawn
+                                      from a fixed seed (default 42, see ``random_init.py``)
 * ``<key>__ft__<tag>``                  fine-tuned variant; checkpoint supplied via
                                       ``per_model_overrides[<name>].checkpoint``
 
@@ -87,7 +91,7 @@ _LANDSAT_SENSORS = {"TM": "tm", "ETM+": "etm", "OLI-TIRS": "oli"}
 
 def _sensor_and_bands(meta: Dict[str, Any]) -> tuple[str, Optional[List[str]]]:
     """Canonical sensor table + input bands from the gfmtools weight meta
-    (schema guaranteed by model/in_chans/instrument/bands,
+    (schema guaranteed by gfmtools >= 0.2.0: model/in_chans/instrument/bands,
     ``sensor`` for Landsat, ``wavelength_agnostic`` for DOFA)."""
     inst = str(meta.get("instrument") or "").upper()
     bands = list(meta["bands"]) if meta.get("bands") else None
@@ -114,7 +118,7 @@ def _is_experimental(meta: Dict[str, Any]) -> bool:
 def _build_catalog() -> Dict[str, Dict[str, Any]]:
     from reptaxonomy.gfm import require_gfmtools
 
-    require_gfmtools()  
+    require_gfmtools()  # the meta schema below needs gfmtools >= 0.2.0
     cat: Dict[str, Dict[str, Any]] = {}
     for family, (module, archs) in _FAMILIES.items():
         try:
@@ -207,6 +211,44 @@ CORE_SUITE = [
 ]
 
 
+RANDINIT_TAG = "__randinit"
+DEFAULT_RANDINIT_SEED = 42
+
+
+def randinit_name(key: str, seed: int = DEFAULT_RANDINIT_SEED) -> str:
+    """Catalog key -> its random-init twin name (seed 42 -> ``<key>__randinit``)."""
+    seed = int(seed)
+    return f"{key}{RANDINIT_TAG}" if seed == DEFAULT_RANDINIT_SEED else f"{key}{RANDINIT_TAG}_s{seed}"
+
+
+def split_random_init(base: str) -> tuple[str, Optional[int]]:
+    """'dofa_base__dofa_mae__randinit_s7' -> ('dofa_base__dofa_mae', 7); no twin -> (base, None)."""
+    if RANDINIT_TAG not in base:
+        return base, None
+    key, rest = base.rsplit(RANDINIT_TAG, 1)
+    if rest == "":
+        return key, DEFAULT_RANDINIT_SEED
+    if rest.startswith("_s") and rest[2:].lstrip("-").isdigit():
+        return key, int(rest[2:])
+    return base, None
+
+
+def is_random_init(name: str) -> bool:
+    return split_random_init(split_model_name(name)[0])[1] is not None
+
+
+def pretrained_of(name: str) -> str:
+    """Random-init twin (or its fine-tuned variant) -> the pretrained catalog key it mirrors."""
+    return split_random_init(split_model_name(name)[0])[0]
+
+
+def random_init_pairs(models: List[str]) -> List[List[str]]:
+    """(pretrained, random-init twin) pairs present in ``models`` (fine-tuned names excluded)."""
+    have = set(models)
+    return [[pretrained_of(m), m] for m in models
+            if "__ft__" not in m and is_random_init(m) and pretrained_of(m) in have]
+
+
 def split_model_name(name: str) -> tuple[str, Optional[str]]:
     """'dofa_base__dofa_mae__ft__ftw-germany-cambodia_full' -> (base_key, tag)."""
     if "__ft__" in name:
@@ -217,10 +259,15 @@ def split_model_name(name: str) -> tuple[str, Optional[str]]:
 
 def get_entry(name: str) -> Dict[str, Any]:
     base, tag = split_model_name(name)
+    key, seed = split_random_init(base)
     cat = catalog()
-    if base not in cat:
+    if key not in cat:
         raise KeyError(f"Unknown gfmtools model '{base}'. Known: {sorted(cat)[:10]} ... ({len(cat)} total)")
-    entry = copy.deepcopy(cat[base])
+    entry = copy.deepcopy(cat[key])
+    if seed is not None:
+        if entry.get("weights") is None:
+            raise KeyError(f"'{base}': random-init twins need a pretrained key ({key} is already random)")
+        entry.update(key=base, random_init=True, random_init_seed=int(seed), random_init_of=key)
     entry["finetune_tag"] = tag
     entry["name"] = name
     return entry
@@ -229,13 +276,17 @@ def get_entry(name: str) -> Dict[str, Any]:
 def is_gfm_model(name: str) -> bool:
     try:
         base, _ = split_model_name(name)
-        return base in catalog()
+        key, seed = split_random_init(base)
+        return key in catalog() and (seed is None or catalog()[key].get("weights") is not None)
     except Exception:
         return False
 
 
 def resolve_suite(suite: str | List[str], include_experimental: bool = False,
-                  include: Optional[List[str]] = None, exclude: Optional[List[str]] = None) -> List[str]:
+                  include: Optional[List[str]] = None, exclude: Optional[List[str]] = None,
+                  random_init: bool = False, random_init_seeds: Optional[List[int]] = None) -> List[str]:
+    """Model names of a suite. ``random_init`` appends a matched random-init twin (one per seed in
+    ``random_init_seeds``, default [42]) after every pretrained, non-fine-tuned entry."""
     cat = catalog()
     if isinstance(suite, (list, tuple)):
         names = list(suite)
@@ -250,5 +301,11 @@ def resolve_suite(suite: str | List[str], include_experimental: bool = False,
     if not include_experimental:
         names = [n for n in names if not cat.get(split_model_name(n)[0], {}).get("experimental", False)]
     names += [n for n in (include or []) if n not in names]
+    if random_init:
+        seeds = [int(x) for x in (random_init_seeds or [DEFAULT_RANDINIT_SEED])]
+        twins = [randinit_name(n, sd) for n in names
+                 if "__ft__" not in n and not is_random_init(n)
+                 and cat.get(n, {}).get("weights") is not None for sd in seeds]
+        names += [t for t in twins if t not in names]
     excl = set(exclude or [])
     return [n for n in names if n not in excl]

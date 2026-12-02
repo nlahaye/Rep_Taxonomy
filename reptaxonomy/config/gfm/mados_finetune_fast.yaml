@@ -20,6 +20,9 @@ finetune:
     l2sp: {mode: full, regularizer: l2sp, reg_weight: 1.0e-3}
     lora: {mode: lora, lora_rank: 8, lora_alpha: 16}
     full_lr3x: {mode: full, lr: 3.0e-4}
+  # random-init twins: linear probe (random features) + full training from the random weights
+  # (= training from scratch on this run); LP-FT / L2-SP / WiSE-FT need a pretrained anchor
+  random_init_modes: [linear, full]
   wise_ft: {enabled: true, source_variant: full, alphas: [0.25, 0.5, 0.75]}   # no training (weight interpolation)
 
 # ft_pipeline: 2 evaluation conditions -> 2 workers; light threads so the concurrent FTW run keeps the CPU

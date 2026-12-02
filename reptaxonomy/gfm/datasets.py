@@ -91,11 +91,23 @@ def _time_string(entry: Mapping[str, Any], index: int = -1) -> Optional[str]:
     tw = entry.get("time_window")
     if isinstance(tw, Mapping) and tw.get("start") is not None:
         return f"{tw['start']}/{tw.get('end', tw['start'])}"
-    times = entry.get("time") or []
+    times = entry.get("time")
+    if times is None or isinstance(times, (str, bytes)) or not isinstance(times, Sequence):
+        times = [times] if times is not None else []
     if times:
         t = times[index] if -len(times) <= index < len(times) else times[-1]
-        return None if t is None else str(t)
+        return _time_value(t)
     return None
+
+
+def _time_value(t: Any) -> Optional[str]:
+    """Time stamp -> string; numeric / tensor placeholders (upstream MADOS: ``torch.zeros(1)``)
+    carry no date and map to None, exactly like the earlier ``None`` placeholder."""
+    if t is None:
+        return None
+    if isinstance(t, (torch.Tensor, np.ndarray, int, float, np.number)):
+        return None
+    return str(t)
 
 
 class _RepSet(Dataset):
@@ -280,6 +292,17 @@ class _EPARegions:
         raise IndexError(i)
 
 
+def _epa_compat(ds: Any) -> Any:
+    """Upstream ``EPALabels.__getitem__`` tests ``self.tranform`` (typo for ``transform``), which
+    raises AttributeError on every sample; alias it until the gfmtools fix lands."""
+    if not hasattr(ds, "tranform"):
+        try:
+            ds.tranform = getattr(ds, "transform", None)
+        except Exception:  # pragma: no cover - read-only attribute
+            pass
+    return ds
+
+
 class EPARepSet(_RepSet):
     """EPA / NLCD representation set, optionally restricted to one EPA L3 ecoregion.
 
@@ -314,8 +337,8 @@ class EPARepSet(_RepSet):
             kw.update(split=None, regions=[region])
         elif not multi:
             kw.update(split=split)
-        self.base = _EPARegions([EPALabels(**dict(kw, split=None, regions=[r])) for r in regions]) if multi \
-            else EPALabels(**kw)
+        self.base = _EPARegions([_epa_compat(EPALabels(**dict(kw, split=None, regions=[r])))
+                                 for r in regions]) if multi else _epa_compat(EPALabels(**kw))
         self.region = region
         self.instrument = instrument
         self.sensor = "s2" if instrument.upper().startswith("S2") else "oli"
@@ -410,7 +433,16 @@ class MADOSRepSet(_RepSet):
         from gfmtools.data.datasets.mados import MADOS
         self.base = MADOS(data_root=data_root, split=split)
         names = dict(getattr(self.base, "CLASS_NAMES", {}))
-        self.class_names = {k - 1: v for k, v in sorted(names.items()) if k >= 1} or {i: str(i + 1) for i in range(15)}
+        # Label convention of the installed loader:
+        #  * gfmtools <= 0.2.0: raw codes, 0 = non_annotated, classes 1..15 -> rep_taxonomy shifts by -1
+        #  * upstream main:     loader already shifted (-1 = non_annotated, classes 0..14) and NaN
+        #                       reflectances read as 0 (``np.nan_to_num``)
+        self.loader_shifted = bool(names) and "non_annotated" not in names.values()
+        if self.loader_shifted:
+            self.class_names = {int(k): v for k, v in sorted(names.items()) if int(k) >= 0}
+        else:
+            self.class_names = {k - 1: v for k, v in sorted(names.items()) if k >= 1} or \
+                {i: str(i + 1) for i in range(15)}
         self.num_classes = len(self.class_names)
         crops = list(getattr(self.base, "crops", range(len(self.base))))
         keys = [slug(f"{split}__{getattr(c, 'patch_id', i)}") for i, c in enumerate(crops)]
@@ -426,8 +458,16 @@ class MADOSRepSet(_RepSet):
         inst = s["Sentinel-2"]
         bands = {b: torch.as_tensor(inst[b]["data"]) for b in self.band_names}
         lab = torch.as_tensor(s["mados_class"]["mados_class"]["data"]).long()
-        out = lab - 1
-        out[(lab <= 0) | (lab > self.num_classes)] = IGNORE_INDEX
+        if self.loader_shifted:
+            out = lab.clone()
+            out[(lab < 0) | (lab >= self.num_classes)] = IGNORE_INDEX
+            # exact-zero reflectance = the loader's NaN fill -> back to NaN so band statistics skip
+            # it as before (stack_source still feeds 0 to the encoders, unchanged)
+            bands = {b: torch.where(v == 0, torch.full_like(v.float(), float("nan")), v.float())
+                     for b, v in bands.items()}
+        else:
+            out = lab - 1
+            out[(lab <= 0) | (lab > self.num_classes)] = IGNORE_INDEX
         return self._pack(bands, out, i, _time_string(inst), inst.get("grid"))
 
 
