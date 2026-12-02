@@ -107,7 +107,7 @@ import torch
 import yaml
 
 from reptaxonomy.gfm import bands as B
-from reptaxonomy.gfm.catalog import get_entry, resolve_suite
+from reptaxonomy.gfm.catalog import get_entry, is_random_init, random_init_pairs, resolve_suite
 from reptaxonomy.gfm.compare_finetune import ft_name, run_finetune_compare
 from reptaxonomy.gfm.conditions import Condition, build_conditions
 from reptaxonomy.gfm.cross_condition import run_cross_condition
@@ -165,7 +165,9 @@ def _paths(cfg: Dict[str, Any]) -> Dict[str, str]:
 def resolve_models(cfg: Dict[str, Any]) -> List[str]:
     mc = cfg.get("models", {}) or {}
     names = resolve_suite(mc.get("suite", "core"), include_experimental=bool(mc.get("include_experimental", False)),
-                          include=list(mc.get("include", []) or []), exclude=list(mc.get("exclude", []) or []))
+                          include=list(mc.get("include", []) or []), exclude=list(mc.get("exclude", []) or []),
+                          random_init=bool(mc.get("random_init", False)),
+                          random_init_seeds=list(mc.get("random_init_seeds", []) or []) or None)
     if not mc.get("include_scratch", True):
         names = [n for n in names if not n.endswith("__scratch")]
     return names
@@ -734,8 +736,24 @@ def variant_spec(cfg: Dict[str, Any], name: str) -> Optional[Tuple[str, Dict[str
 
 
 def ft_models(ctx: DatasetContext, cfg: Dict[str, Any]) -> List[str]:
-    sel = (cfg.get("finetune", {}) or {}).get("models")
-    return [m for m in ctx.models if (not sel or m in sel)]
+    fc = cfg.get("finetune", {}) or {}
+    sel = fc.get("models")
+    out = [m for m in ctx.models if (not sel or m in sel)]
+    if not random_init_ft_modes(cfg):   # random-init twins not fine-tuned at all
+        out = [m for m in out if not is_random_init(m)]
+    return out
+
+
+def random_init_ft_modes(cfg: Dict[str, Any]) -> List[str]:
+    """Fine-tuning variants run for random-init twins (``finetune.random_init_modes``; default
+    linear probe + full training from the random weights). Anchored / interpolated variants
+    (LP-FT, L2-SP, WiSE-FT) need a meaningful starting point and are skipped unless listed."""
+    fc = cfg.get("finetune", {}) or {}
+    return list(fc.get("random_init_modes", ["linear", "full"]) or [])
+
+
+def ft_mode_allowed(cfg: Dict[str, Any], model: str, mode: str) -> bool:
+    return not is_random_init(model) or mode in random_init_ft_modes(cfg)
 
 
 def run_finetunes(ctx: DatasetContext, cfg: Dict[str, Any], P: Dict[str, str]) -> None:
@@ -753,6 +771,8 @@ def run_finetunes(ctx: DatasetContext, cfg: Dict[str, Any], P: Dict[str, str]) -
             fam = get_entry(m)["family"]
             # linear first: LP-FT initialises its head from the linear run
             for name in sorted(ft_modes(cfg, include_wise=False), key=lambda v: v != "linear"):
+                if not ft_mode_allowed(cfg, m, name):
+                    continue
                 spec = variant_spec(cfg, name)
                 if spec is None:
                     continue
@@ -796,6 +816,8 @@ def run_wise(ctx: DatasetContext, cfg: Dict[str, Any], P: Dict[str, str]) -> Non
         evals = {c: {"cls": ctx.by_name[c].cls, "kwargs": ctx.by_name[c].kwargs} for c in r.eval_conditions
                  if c in ctx.by_name}
         for m in ft_models(ctx, cfg):
+            if is_random_init(m) and not any(ft_mode_allowed(cfg, m, w) for w in wise_names(cfg)):
+                continue
             base = Path(P["finetune_root"], ctx.name, r.tag, m)
             lin, ft = base / "linear" / "model.pt", base / src / "model.pt"
             if not (lin.exists() and ft.exists() and (lin.parent / "metrics.json").exists()
@@ -807,6 +829,8 @@ def run_wise(ctx: DatasetContext, cfg: Dict[str, Any], P: Dict[str, str]) -> Non
                 if not 0 < a < 1:
                     continue
                 name = f"wise{int(round(a * 100)):03d}"
+                if not ft_mode_allowed(cfg, m, name):
+                    continue
                 out = base / name
                 fp = RS.fingerprint("wise", RS.file_stamp(lin), RS.file_stamp(ft), a, sorted(evals),
                                     fc.get("max_eval_samples"))
@@ -954,6 +978,8 @@ def forgetting_stage(ctxs: Dict[str, DatasetContext], cfg: Dict[str, Any], P: Di
                 continue
             ft_names, ft_ov, pairs = ft_variants(ctx, cfg, P, r)
             for pre, ftn in pairs:
+                if is_random_init(pre) and not fc.get("include_random_init", True):
+                    continue   # random-init twins = "nothing to forget" reference (on by default)
                 variant = ftn.rsplit(f"{r.tag}-", 1)[1]
                 ret = retention_conditions(ctxs, ctx, r, pre, fc)
                 if not ret:
@@ -1012,6 +1038,8 @@ def sequential_stage(ctxs: Dict[str, DatasetContext], cfg: Dict[str, Any], P: Di
             logger.error("[SEQ] chain %s: bad step spec (%s)", chain.get("name"), exc)
             continue
         models = chain.get("models") or sorted(set.intersection(*[set(ft_models(c, cfg)) for c in fams]))
+        if not chain.get("models") and not (cfg.get("forgetting", {}) or {}).get("sequential_random_init", False):
+            models = [m for m in models if not is_random_init(m)]   # chains: pretrained encoders only
         models = [m for m in models if all(m in c.models for c in fams)]
         for st, ctx in zip(steps, fams):
             st["encoder_kwargs"] = {m: ctx.encoder_kwargs(m, cfg) for m in models}
@@ -1291,10 +1319,15 @@ def geo_id_stage(name: str, conditions: Sequence[str], models: Sequence[str], gc
 
 
 def _scratch_pairs(models: Sequence[str]) -> List[List[str]]:
-    """(pretrained, scratch) pairs of the same architecture -> synthesis training deltas."""
+    """Synthesis training deltas: (pretrained, matched random-init twin) pairs, plus
+    (pretrained, ``<arch>__scratch``) pairs for architectures without a twin in ``models``."""
+    pairs = random_init_pairs(list(models))
+    twinned = {p for p, _ in pairs}
     scratch = {m.split("__")[0]: m for m in models if m.endswith("__scratch")}
-    return [[m, scratch[m.split("__")[0]]] for m in models
-            if not m.endswith("__scratch") and m.split("__")[0] in scratch]
+    pairs += [[m, scratch[m.split("__")[0]]] for m in models
+              if not m.endswith("__scratch") and not is_random_init(m) and "__ft__" not in m
+              and m not in twinned and m.split("__")[0] in scratch]
+    return pairs
 
 
 def main() -> None:

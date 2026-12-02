@@ -23,6 +23,8 @@ forgetting:
   retention: {same_family: true, cross_family: true, include_ood: false, max_per_family: 3}
   layerwise: {enabled: true, max_retention: 2}
   geo_id: true
+  include_random_init: true      # random-init twins: retention change with nothing pretrained to forget
+  sequential_random_init: false  # sequential chains: pretrained encoders only
   sequential:
     # FTW then MADOS, plain and with EWC: does the second task erase the first?
     - {name: ftw_then_mados, steps: ["ftw:ftw-germany-cambodia", "mados:mados-train"], mode: full}
@@ -32,5 +34,5 @@ forgetting:
 # patch-level geo_id cells differ per family (MADOS 240 px chips -> 7 x 7, FTW 256 px -> 8 x 8)
 geo_id:
   token_cells: 8
-  datasets: {mados: {token_cells: 7}}
+  datasets: {mados: {token_cells: 7, spatial: false}}
 pipeline_workers: 1

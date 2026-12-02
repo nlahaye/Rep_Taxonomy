@@ -1,0 +1,37 @@
+# Paired-view comparison of several models evaluated on the same rows (e.g. per-angle and multi-angle
+# retrieval networks), driven by a view metadata table (one row per view: ref, input, path, plus any
+# attributes such as tag, vza, layer, member, dataset).
+#   python -m reptaxonomy.intercompare.paired_views -y paired_views_multiangle.yaml
+paired_views:
+  out_dir: /path/to/out/cross_angle
+  meta_csv: /path/to/meta/views.csv           # inputs default to its (input, path) columns
+  meta_select: {kind: trained, member: -1, dataset: [test], layer: [enc2, bott, d1]}
+  max_rows: 4000
+  metrics: [linear_cka, linear_cka_debiased, knn_jaccard, procrustes]
+  pairs: []                                   # explicit pairs (optional)
+  pair_sets:
+    - {name: cross_model, same: [layer, dataset], differ: [tag]}
+    - {name: fused_vs_single, select_a: {tag: multiangle}, select_b: {multiview: false}, same: [layer, dataset]}
+  bootstrap: {n: 200, seed: 0}
+  knn: {k: 10, max_rows: 3000}
+  contrasts:
+    - name: foreaft_26.1_d1
+      metric: linear_cka
+      pair_1: ["n261@test:view__d1", "nadir@test:view__d1"]
+      pair_2: ["261@test:view__d1", "nadir@test:view__d1"]
+  relative:
+    pairs: pairwise                           # reuse the pairs above
+    kinds: [cos, euc, geo_euc]
+    n_anchors: 256
+    anchor_scheme: uniform
+    max_rows: 3000
+    steps: 10
+    device: null                              # cuda when available (geo_* path integrals)
+    decoder: {labels: labels__cot_bin, epochs: 10, hidden_dim: 256}
+  covariates:
+    metric: linear_cka
+    strata: [layer, dataset]
+    n_perm: 999
+    terms:
+      - {name: abs_delta_vza, column: vza, op: absdiff}
+      - {name: same_side, column: vza, op: same_sign}

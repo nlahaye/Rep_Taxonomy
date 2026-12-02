@@ -3,7 +3,7 @@
 # Nothing here changes the configuration of per-model steps that have already completed, so
 # their completion markers stay valid; only steps that have never run get lighter settings.
 
-# (1) one variant per model family (7 models); the base / large / scratch / alternative
+# (1) one variant per model family (7 models + 7 random-init twins); the base / large / alternative
 #     pre-training variants can be added back later (models.suite), finished work is kept.
 models:
   suite:
@@ -15,6 +15,12 @@ models:
     - resnet50__sentinel2_all_moco      # same MoCo / S2 pre-training as the ResNet18 -> depth contrast
     - resnet18__sentinel2_all_moco
   include_scratch: false
+  # matched random-init twin of each of the 7 models (<key>__randinit, seed 42): same architecture,
+  # input bands and preprocessing, re-drawn weights. Finished pretrained work is kept; the twins'
+  # per-model steps run, and family-level steps (data kernel, Demsar, cross-condition, synthesis)
+  # re-run once because their model set changed. Synthesis pairs each model with its twin.
+  random_init: true
+  random_init_seeds: [42]
   include: []
   exclude: []
 

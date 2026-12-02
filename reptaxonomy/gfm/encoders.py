@@ -155,7 +155,11 @@ class GFMEncoder(nn.Module):
         self.feature_layer = int(feature_layer)
         self.unet_feature = unet_feature
         self.olmoearth_patch_size = int(olmoearth_patch_size)
-        self.pretrained = bool(pretrained) and self.entry.get("weights") is not None
+        # random-init twin: build exactly the pretrained module (weights resolved as usual), then
+        # re-draw its learned weights from the twin's seed (reptaxonomy.gfm.random_init)
+        self.random_init = bool(self.entry.get("random_init"))
+        self.random_init_stats: Optional[Dict[str, int]] = None
+        self.pretrained = (bool(pretrained) or self.random_init) and self.entry.get("weights") is not None
         self.target_canonical = B.canonical_bands(self.entry["bands"], self.entry["sensor"])
         self._plan: Optional[B.BandPlan] = None
         self._warned_stats = False
@@ -163,6 +167,10 @@ class GFMEncoder(nn.Module):
             logger.debug("GFMEncoder(%s) ignoring kwargs %s", model_name, sorted(unused))
 
         self.backbone = self._build_backbone(olmoearth_cache_dir)
+        if self.random_init:
+            from reptaxonomy.gfm.random_init import reinitialize_
+            self.random_init_stats = reinitialize_(self.backbone, int(self.entry["random_init_seed"]))
+            self.pretrained = False
         self.embed_dim: Optional[int] = None
         if checkpoint:
             self.load_finetuned(checkpoint, strict=strict_checkpoint)
@@ -428,7 +436,10 @@ class GFMEncoder(nn.Module):
             vit = m.encoder.encoder if hasattr(m.encoder, "encoder") else m.encoder
             if tc is not None:
                 tc = tc[:, : x5.shape[2]]
-            feats = m.forward_preprocessed(x5, tc, lc)
+            # Call the ViT directly (= gfmtools <= 0.2.0 ``forward_preprocessed``): upstream main's
+            # wrapper takes (B, T, C, H, W), drops the CLS token and returns only the last layer
+            # as a grid, which would silently ignore ``feature_layer``.
+            feats = m.encoder.forward_features(x5, tc, lc)
             t = feats[self.feature_layer] if isinstance(feats, (list, tuple)) else feats
             return self._tokens_to_grid(t, drop_cls=True)
         raise ValueError(fam)

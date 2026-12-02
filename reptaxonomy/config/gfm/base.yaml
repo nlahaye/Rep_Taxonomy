@@ -34,6 +34,9 @@ models:
   suite: core                   # core | optical | full | explicit list of catalog keys
   include_experimental: false   # OlmoEarth v1.1/v1.2 etc.
   include_scratch: true         # <arch>__scratch random-init controls (training deltas)
+  random_init: false            # true: add a matched random-init twin <key>__randinit of every pretrained
+                                #   model (same architecture / bands / preprocessing, weights re-drawn)
+  random_init_seeds: [42]       # one twin per seed (42 -> <key>__randinit, other -> <key>__randinit_s<seed>)
   include: []
   exclude: []
 
