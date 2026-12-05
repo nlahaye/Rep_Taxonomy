@@ -7,6 +7,9 @@
 base: [epa_pretrained.yaml, fast_common.yaml, patch_level.yaml]
 pipeline_workers: 5
 threads_per_worker: 3
+# The EPA rep set reads zarr through xarray/dask, which deadlocks in forked DataLoader workers
+# (pipeline steps hung with 4 idle children). Load in-process for pipeline steps; embedding is unchanged.
+pipeline_num_workers: 0
 
 # patch level: EPA S2L2A chips are 384 px (10 m; NLCD labels nearest-upsampled from 30 m) and the
 # ResNets see 224 px -> 7 x 7 tokens, so use 7 x 7 cells (55 px, ~18 label pixels) instead of the

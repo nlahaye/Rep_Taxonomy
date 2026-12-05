@@ -17,7 +17,7 @@ set -euo pipefail
 WHAT="${1:-launch}"; shift || true
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PYTHONPATH="${HERE}:${PYTHONPATH:-}"
-C="${HERE}/reptaxonomy/config/gfm"
+C="/home/nlahaye/Rep_Taxonomy/reptaxonomy/config/gfm"
 FT_STAGES=(finetune ft_wise ft_embed ft_pipeline finetune_compare ft_geo_id ft_synthesis)
 JOINT_ROOT="${JOINT_ROOT:-./gfm_runs/ftw_mados_joint}"
 mkdir -p logs
