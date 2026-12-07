@@ -15,7 +15,7 @@ datasets:
     num_classes: 16                      # NLCD level 2 (nlcd_level: 1 -> 8 classes)
     band_stats: {source: compute, reference: epa__within_group__train, n_samples: 512}
     data: &epa_data
-      data_root: /mnt/data/mtruong/
+      data_root: /media/nlahaye/NL_Data_26/EPA/
       instrument: S2L2A                  # S2L2A (12 bands, 10 m) | L8 (6 bands, 30 m)
       included_timepoints: [2, 3]        # gfmtools composites: 2 leaf-off, 3 leaf-on
       timepoint: -1                      # index into included_timepoints (-1 = leaf-on)

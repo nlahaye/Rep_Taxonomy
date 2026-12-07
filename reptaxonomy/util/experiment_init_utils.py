@@ -150,6 +150,9 @@ def build_test_loader(cfg: Dict[str, Any]) -> DataLoader:
     drop_last = bool(cfg.get("drop_last", False))
 
     collate_fn  = build_forward_instruments_collate_fn(sample_schema) 
+    # optional "spawn"/"forkserver" start method for datasets that are not fork-safe (zarr/dask)
+    mp_ctx = cfg.get("loader_mp_context") if num_workers > 0 else None
+    extra = {"multiprocessing_context": str(mp_ctx)} if mp_ctx else {}
 
     return DataLoader(
         dataset,
@@ -160,6 +163,7 @@ def build_test_loader(cfg: Dict[str, Any]) -> DataLoader:
         persistent_workers=persistent_workers if num_workers > 0 else False,
         drop_last=drop_last,
         collate_fn=collate_fn,
+        **extra,
     )
 
 

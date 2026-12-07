@@ -638,7 +638,12 @@ def pipeline_condition(ctx: DatasetContext, cond: Condition, models: List[str], 
         "embed_dir": P["embed_dir"], "work_dir": os.path.join(P["work_dir"], "rt", cond.name), "out_dir": out_root,
         "seed": int(cfg.get("seed", 42)),
     })
-    pcfg.setdefault("test_num_workers", int(cfg.get("num_workers", 0)))
+    # loader workers for pipeline steps (compute_resource_reqs / run_projections); not part of any
+    # step fingerprint. EPA sets 0: its zarr/dask-backed rep set deadlocks in forked workers.
+    pw = cfg.get("pipeline_num_workers")
+    pcfg.setdefault("test_num_workers", int(cfg.get("num_workers", 0) if pw is None else pw))
+    if cfg.get("loader_mp_context"):
+        pcfg.setdefault("loader_mp_context", str(cfg["loader_mp_context"]))
     if cfg.get("device"):
         pcfg["model_init"].setdefault("device", cfg["device"])
     pairs = [list(p) for p in training_pairs if p[0] in present and p[1] in present]
