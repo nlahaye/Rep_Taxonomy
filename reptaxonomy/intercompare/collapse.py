@@ -16,8 +16,8 @@ Per view: n, dim, effective rank (exp of the spectral entropy of the covariance)
 variance, participation ratio,
 top-1 eigenvalue share, median / min per-dimension std, share of dimensions with std < --dead-std, mean |cos|
 of random pairs (raw and centred), number of distinct assignments, assignment perplexity, top-class share,
-mean max-probability. Verdict: ENCODER_COLLAPSE (effective rank < max(--er-min, --er-frac * dim) or centred
-|cos| > 0.9), else HEAD_COLLAPSE (assignment perplexity < --perp-min), else OK.
+mean max-probability and its finite share. Verdict (see verdict()): ENCODER_COLLAPSE relative to the --reference
+view (default pca: the spread of the inputs themselves), HEAD_NAN, HEAD_COLLAPSE, OK.
 
   python -m reptaxonomy.intercompare.collapse --bundle bundle_viirs.npz --out collapse.csv
   python -m reptaxonomy.intercompare.collapse --npz-dir byol=embeds/byol_snpp --npz-dir mae=embeds/mae_snpp --out c.csv
@@ -81,15 +81,24 @@ def label_stats(y: np.ndarray, maxprob: np.ndarray | None = None) -> dict:
     p = c / c.sum()
     out = {"n_labels_used": int(c.size), "label_perplexity": float(np.exp(-(p * np.log(p)).sum())),
            "top_label_share": float(p.max())}
-    if maxprob is not None and np.isfinite(maxprob).any():
-        out["mean_maxprob"] = float(np.nanmean(maxprob))
+    if maxprob is not None and np.size(maxprob):
+        fin = np.isfinite(maxprob)
+        out["maxprob_finite_frac"] = float(fin.mean())
+        if fin.any():
+            out["mean_maxprob"] = float(np.mean(maxprob[fin]))
     return out
 
 
-def verdict(r: dict, er_min: float, perp_min: float, er_frac: float = 0.05) -> str:
-    floor = max(er_min, er_frac * r.get("dim", 0))
+def verdict(r: dict, er_min: float, perp_min: float, ref_er: float | None = None, er_ratio: float = 0.5) -> str:
+    """ENCODER_COLLAPSE: effective rank below er_ratio x the reference view's (the spread of the inputs, e.g. PCA;
+    low-dimensional inputs such as 5-band Rrs give every healthy encoder an effective rank of ~2-3), or below
+    er_min without a reference, or centred |cos| > 0.9. HEAD_NAN: assignment probabilities are not finite (argmax
+    of NaN returns one class). HEAD_COLLAPSE: assignment perplexity < perp_min."""
+    floor = er_ratio * ref_er if ref_er else er_min
     if r.get("effective_rank", np.inf) < floor or r.get("mean_abs_cos_centred", 0) > 0.9:
         return "ENCODER_COLLAPSE"
+    if r.get("maxprob_finite_frac", 1.0) < 0.5:
+        return "HEAD_NAN"
     if r.get("label_perplexity", np.inf) < perp_min:
         return "HEAD_COLLAPSE"
     return "OK"
@@ -106,10 +115,11 @@ def _load_dirs(dirs: list[str], max_files: int, rng) -> tuple[np.ndarray, np.nda
             continue
         E.append(z["embed"].astype(np.float32))
         L.append(z["parent"] if "parent" in z else np.full(len(z["embed"]), -1))
-        M.append(z["maxprob"] if "maxprob" in z else np.full(len(z["embed"]), np.nan))
+        if "maxprob" in z:                       # files without maxprob do not count as non-finite
+            M.append(z["maxprob"])
     if not E:
         raise FileNotFoundError(f"no .npz with 'embed' in {dirs}")
-    return np.concatenate(E), np.concatenate(L), np.concatenate(M)
+    return np.concatenate(E), np.concatenate(L), (np.concatenate(M) if M else None)
 
 
 def main(argv=None) -> int:
@@ -121,7 +131,8 @@ def main(argv=None) -> int:
     ap.add_argument("--max-rows", type=int, default=50000)
     ap.add_argument("--dead-std", type=float, default=1e-4)
     ap.add_argument("--er-min", type=float, default=2.0, help="effective rank below which the encoder collapsed")
-    ap.add_argument("--er-frac", type=float, default=0.05, help="... or below this fraction of the embedding dim")
+    ap.add_argument("--reference", default="pca", help="view whose effective rank sets the encoder-collapse floor")
+    ap.add_argument("--er-ratio", type=float, default=0.5, help="collapse when effective rank < ratio x reference")
     ap.add_argument("--perp-min", type=float, default=2.0, help="assignment perplexity below which the head collapsed")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", required=True)
@@ -156,15 +167,20 @@ def main(argv=None) -> int:
                      **label_stats(L, M)})
     if not rows:
         raise SystemExit("no views found")
+    ref = next((r.get("effective_rank") for r in rows if r["view"] == a.reference), None)
+    if ref is None:
+        print(f"warning: reference view {a.reference!r} not found; absolute --er-min {a.er_min} used")
     for r in rows:
-        r["verdict"] = verdict(r, a.er_min, a.perp_min, a.er_frac)
+        r["reference_er"] = ref
+        r["verdict"] = verdict(r, a.er_min, a.perp_min, ref, a.er_ratio)
     df = pd.DataFrame(rows)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     df.to_csv(a.out, index=False)
     with open(os.path.splitext(a.out)[0] + ".json", "w") as fh:
-        json.dump({"er_min": a.er_min, "er_frac": a.er_frac, "perp_min": a.perp_min, "dead_std": a.dead_std, "seed": a.seed}, fh)
+        json.dump({"er_min": a.er_min, "reference": a.reference, "reference_er": ref, "er_ratio": a.er_ratio, "perp_min": a.perp_min, "dead_std": a.dead_std, "seed": a.seed}, fh)
     cols = [c for c in ["view", "n", "dim", "effective_rank", "n_comp_90", "top1_var_share", "dead_dim_frac", "mean_abs_cos_centred",
-                        "n_labels_used", "label_perplexity", "top_label_share", "mean_maxprob", "verdict"] if c in df]
+                        "n_labels_used", "label_perplexity", "top_label_share", "mean_maxprob", "maxprob_finite_frac",
+                        "verdict"] if c in df]
     print(df[cols].round(4).to_string(index=False))
     return 0
 
