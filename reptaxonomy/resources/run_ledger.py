@@ -172,10 +172,12 @@ def cmd_summary(a) -> None:
                      "co2e_kg": r.get("co2e_kg_pinned") if r.get("co2e_kg_pinned") is not None
                      else r.get("co2e_kg_codecarbon"),
                      "water_l": r["water"]["litres"], "water_l_low": r["water"]["litres_low"],
-                     "water_l_high": r["water"]["litres_high"], "exclusive": r.get("exclusive")})
+                     "water_l_high": r["water"]["litres_high"], "exclusive": r.get("exclusive"),
+                     "energy_estimated": bool(r.get("energy_estimate"))})
     if not rows:
         raise SystemExit(f"no ledger records in {a.ledger}")
     df = pd.DataFrame(rows)
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     df.to_csv(os.path.splitext(a.out)[0] + ".runs.csv", index=False)
     num = ["wall_h", "cpu_h", "energy_kwh", "gpu_kwh", "cpu_kwh", "ram_kwh", "co2e_kg", "water_l", "water_l_low",
            "water_l_high"]
@@ -183,9 +185,11 @@ def cmd_summary(a) -> None:
     out = g[num].sum(min_count=1)
     out[["peak_rss_gb", "peak_gpu_mem_gb"]] = g[["peak_rss_gb", "peak_gpu_mem_gb"]].max()
     out["n_runs"] = g.size()
+    out["energy_estimated"] = g["energy_estimated"].any()     # any record of the stage from energy_backfill
     out = out.reset_index()
     tot = out.groupby("arm")[num].sum(min_count=1).reset_index()
     tot["stage"] = "total"
+    tot["energy_estimated"] = out.groupby("arm")["energy_estimated"].any().to_numpy()
     out = pd.concat([out, tot], ignore_index=True)
     if a.flops_dir:
         fl = []

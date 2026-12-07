@@ -465,6 +465,16 @@ def run_probes(cfg, reg, seed) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _cv_unusable(groups: np.ndarray, min_rows: int = 20) -> str:
+    """Reason grouped CV cannot run on these rows ('' if it can)."""
+    n_g = len(pd.unique(groups)) if len(groups) else 0
+    if len(groups) < min_rows:
+        return f"too few finite rows ({len(groups)})"
+    if n_g < 2:
+        return f"grouped CV needs at least two groups (found {n_g})"
+    return ""
+
+
 def run_transfer(cfg, reg, seed) -> pd.DataFrame:
     tc = cfg.get("transfer") or {}
     rc = cfg.get("ridge") or {}
@@ -472,13 +482,25 @@ def run_transfer(cfg, reg, seed) -> pd.DataFrame:
     rows = []
     for spec in tc.get("cross_view", []) or []:
         for t in spec["targets"]:
-            (Xa, Xb, y), _, groups, _ = reg.aligned([spec["fit"], spec["apply"], t])
+            try:
+                (Xa, Xb, y), _, groups, _ = reg.aligned([spec["fit"], spec["apply"], t])
+            except (KeyError, ValueError) as e:
+                logger.warning("[WARN] transfer %s -> %s (%s): %s; skipped", spec["fit"], spec["apply"], t, e)
+                rows.append({"kind": "cross_view", "fit": spec["fit"], "apply": spec["apply"], "target": t,
+                             "error": str(e)})
+                continue
             if Xa.shape[1] != Xb.shape[1]:
                 rows.append({"kind": "cross_view", "fit": spec["fit"], "apply": spec["apply"], "target": t,
                              "error": "views have different widths (different encoders)"})
                 continue
             ok = finite_rows(Xa, Xb, y)
             Xa, Xb, y, g = Xa[ok].astype(float), Xb[ok].astype(float), y[ok].astype(float), groups[ok]
+            why = _cv_unusable(g, 20)
+            if why:
+                logger.warning("[WARN] transfer %s -> %s (%s): %s; skipped", spec["fit"], spec["apply"], t, why)
+                rows.append({"kind": "cross_view", "fit": spec["fit"], "apply": spec["apply"], "target": t,
+                             "n_rows": len(y), "error": why})
+                continue
             mu, sd = Xa.mean(0), np.where(Xa.std(0) > 0, Xa.std(0), 1)
             pa = np.full(len(y), np.nan)
             pb = np.full(len(y), np.nan)
@@ -503,11 +525,17 @@ def run_transfer(cfg, reg, seed) -> pd.DataFrame:
             mu, sd = X[a].mean(0), np.where(X[a].std(0) > 0, X[a].std(0), 1)
             W, mx, my = _ridge_fit((X[a] - mu) / sd, y[a, None], al[len(al) // 2])
             pt = (((X[b] - mu) / sd - mx) @ W + my)[:, 0]
+            row = {"kind": "cross_domain", "view": spec["view"], "fit": spec["fit_domain"],
+                   "apply": spec["apply_domain"], "target": t, "n_fit": int(a.sum()), "n_apply": int(b.sum()),
+                   "r2_transfer": r2_weighted(y[b], pt)}
+            why = _cv_unusable(g[b], 20)
+            if why:       # transfer score needs no CV; only the within-domain reference is skipped
+                logger.warning("[WARN] transfer %s (%s) domain %s: %s; within-domain CV skipped",
+                               spec["view"], t, spec["apply_domain"], why)
+                rows.append({**row, "r2_within": np.nan, "r2_gap": np.nan, "error": f"within: {why}"})
+                continue
             pw = ridge_cv_predict(X[b], y[b], g[b], al, nf, seed)
-            rows.append({"kind": "cross_domain", "view": spec["view"], "fit": spec["fit_domain"],
-                         "apply": spec["apply_domain"], "target": t, "n_fit": int(a.sum()), "n_apply": int(b.sum()),
-                         "r2_within": r2_weighted(y[b], pw), "r2_transfer": r2_weighted(y[b], pt),
-                         "r2_gap": r2_weighted(y[b], pw) - r2_weighted(y[b], pt)})
+            rows.append({**row, "r2_within": r2_weighted(y[b], pw), "r2_gap": r2_weighted(y[b], pw) - row["r2_transfer"]})
     return pd.DataFrame(rows)
 
 
