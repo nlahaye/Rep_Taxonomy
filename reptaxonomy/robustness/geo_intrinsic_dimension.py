@@ -30,6 +30,13 @@ Inputs follow the gfm experiment layout::
 
 or any directory with the same structure plus an optional ``coords_csv`` (stem, lat, lon[, group]).
 
+``spatial`` (true | false | "auto", default "auto") controls the coordinate-dependent parts
+(kNN Jaccard / Mantel, Moran's I, density control, variogram, maps, location encoders). "auto"
+enables them only when the coordinates are finite, within lat/lon bounds and contain more than
+one distinct location; datasets without real georeferencing (e.g. MADOS chips whose identity
+transform gives lat = lon = 120 for every chip) then report global / local ID, region summaries
+and cross-model LID agreement only.
+
 Outputs (``<out_dir>/geo_id/<dataset>/``)::
 
     global_id.csv  local_id_summary.csv  spatial_stats.csv  region_summary.csv
@@ -82,7 +89,31 @@ DEFAULTS: Dict[str, Any] = {
     "make_maps": True,
     "map_method": "MLE",
     "seed": 0,
+    "spatial": "auto",                 # true | false | "auto" (coordinates usable -> spatial stats)
 }
+
+
+def coordinates_usable(df: pd.DataFrame) -> bool:
+    """True when lat/lon are finite, in range and not all one location."""
+    if df is None or not len(df) or "lat" not in df or "lon" not in df:
+        return False
+    lat = pd.to_numeric(df["lat"], errors="coerce").to_numpy(float)
+    lon = pd.to_numeric(df["lon"], errors="coerce").to_numpy(float)
+    ok = np.isfinite(lat) & np.isfinite(lon) & (np.abs(lat) <= 90) & (np.abs(lon) <= 180)
+    if ok.mean() < 0.5:
+        return False
+    return len(set(zip(np.round(lat[ok], 6), np.round(lon[ok], 6)))) > 1
+
+
+def resolve_spatial(flag: Any, coords: Mapping[str, pd.DataFrame]) -> bool:
+    if isinstance(flag, str):
+        f = flag.strip().lower()
+        if f in ("true", "yes", "1", "on"):
+            return True
+        if f in ("false", "no", "0", "off"):
+            return False
+        return bool(coords) and all(coordinates_usable(df) for df in coords.values())
+    return bool(flag)
 
 
 # ----------------------------------------------------------------------------- data
@@ -91,8 +122,9 @@ def _manifest(work_dir: str, cond: str) -> Dict[str, Any]:
     return json.loads(p.read_text()) if p.exists() else {}
 
 
-def condition_coordinates(work_dir: str, cond: str, coords_csv: Optional[str] = None) -> pd.DataFrame:
-    """stem -> lat, lon, time, group columns for one condition (NaNs dropped)."""
+def condition_coordinates(work_dir: str, cond: str, coords_csv: Optional[str] = None,
+                          require_coords: bool = True) -> pd.DataFrame:
+    """stem -> lat, lon, time, group columns for one condition (NaNs dropped unless require_coords=False)."""
     man = _manifest(work_dir, cond)
     stems = list(man.get("stems", []))
     df = pd.DataFrame({"stem": stems})
@@ -115,7 +147,8 @@ def condition_coordinates(work_dir: str, cond: str, coords_csv: Optional[str] = 
     if "lat" not in df:
         df["lat"] = df["lon"] = np.nan
     df["condition"] = cond
-    df = df[np.isfinite(df["lat"].astype(float)) & np.isfinite(df["lon"].astype(float))]
+    if require_coords:
+        df = df[np.isfinite(df["lat"].astype(float)) & np.isfinite(df["lon"].astype(float))]
     return df.reset_index(drop=True)
 
 
@@ -429,6 +462,7 @@ def analyse_points(X: np.ndarray, owner: np.ndarray, chips: pd.DataFrame, scope:
                    ) -> Dict[str, Any]:
     """Global + local ID + spatial statistics for one point set. Returns frames + per-chip LID."""
     seed = int(p["seed"])
+    spatial = bool(p.get("_spatial", True))
     n_all = len(chips)
     g = global_id_runs(X, p["global_estimators"], p["ks_global"], p["n_runs"], p["max_points"], seed,
                        int(p.get("slow_max_points", 1000)))
@@ -455,13 +489,15 @@ def analyse_points(X: np.ndarray, owner: np.ndarray, chips: pd.DataFrame, scope:
     lids = {name: aggregate_tokens(v, owner, n) for name, v in lids_raw.items()}
     Xc = Xchip if Xchip is not None else (X if len(X) == n else
                                           pd.DataFrame(X).groupby(owner).mean().reindex(range(n)).to_numpy())
-    nbr, _ = haversine_knn(lonlat, p["moran_k"]) if n > p["moran_k"] + 1 else (None, None)
-    base = {"scope": scope, "model": model, "n_chips_total": n_all, "n_chips": n, "n_points": len(X)}
-    try:
-        base.update({"geo_embed_knn_jaccard": knn_jaccard(lonlat, Xc, p["knn_jaccard_k"]),
-                     **mantel(lonlat, Xc, p["mantel_max"], int(p.get("mantel_perm", 99)), seed)})
-    except Exception as exc:
-        logger.warning("mantel/jaccard failed %s/%s: %s", scope, model, exc)
+    nbr, _ = haversine_knn(lonlat, p["moran_k"]) if spatial and n > p["moran_k"] + 1 else (None, None)
+    base = {"scope": scope, "model": model, "n_chips_total": n_all, "n_chips": n, "n_points": len(X),
+            "spatial": spatial}
+    if spatial:
+        try:
+            base.update({"geo_embed_knn_jaccard": knn_jaccard(lonlat, Xc, p["knn_jaccard_k"]),
+                         **mantel(lonlat, Xc, p["mantel_max"], int(p.get("mantel_perm", 99)), seed)})
+        except Exception as exc:
+            logger.warning("mantel/jaccard failed %s/%s: %s", scope, model, exc)
     spat, local_rows, regions, vgs = [], [], [], []
     for name, v in lids.items():
         ok = np.isfinite(v)
@@ -481,11 +517,11 @@ def analyse_points(X: np.ndarray, owner: np.ndarray, chips: pd.DataFrame, scope:
                     regions.append(rs)
                 row[f"kw_H_{gk}"], row[f"kw_p_{gk}"] = kw["kw_H"], kw["kw_p"]
         spat.append(row)
-        vg = variogram(v, lonlat, p["variogram_bins_km"], seed=seed)
+        vg = variogram(v, lonlat, p["variogram_bins_km"], seed=seed) if spatial else pd.DataFrame()
         if not vg.empty:
             vg.insert(0, "estimator", name); vg.insert(0, "model", model); vg.insert(0, "scope", scope)
             vgs.append(vg)
-    if maps_dir is not None and p.get("make_maps", True):
+    if spatial and maps_dir is not None and p.get("make_maps", True):
         key = next((k for k in lids if k.startswith(p["map_method"]) and k.endswith("smooth")), None) or next(iter(lids), None)
         if key:
             try:
@@ -495,6 +531,8 @@ def analyse_points(X: np.ndarray, owner: np.ndarray, chips: pd.DataFrame, scope:
                 logger.warning("map failed: %s", exc)
     pts = full_chips[["stem", "condition", "lat", "lon"] + [c for c in p["group_keys"] if c in full_chips and c != "scope"]].copy()
     pts.insert(0, "model", model); pts.insert(0, "scope", scope)
+    if not spatial:
+        pts["lat"] = np.nan; pts["lon"] = np.nan   # placeholder coordinates are not reported
     for name, v in lids.items():
         col = np.full(n_all, np.nan); col[keep] = v
         pts[name] = col
@@ -573,10 +611,20 @@ def run_geo_id(embed_dir: str, work_dir: str, out_dir: str, dataset: str, condit
     out = Path(out_dir, "geo_id", dataset)
     maps = out / "maps"
     out.mkdir(parents=True, exist_ok=True)
-    coords = {c: condition_coordinates(work_dir, c, coords_csv) for c in conditions}
+    flag = p.get("spatial", "auto")
+    if isinstance(flag, str) and flag.strip().lower() == "auto":
+        geo = {c: condition_coordinates(work_dir, c, coords_csv) for c in conditions}
+        spatial = resolve_spatial(flag, {c: df for c, df in geo.items() if len(df)})
+    else:
+        spatial = resolve_spatial(flag, {})
+    p["spatial_requested"], p["spatial"], p["_spatial"] = flag, spatial, spatial
+    if not spatial:
+        logger.warning("[geo_id:%s] coordinates unusable or spatial disabled (spatial=%r): reporting global/local ID, "
+                       "region summaries and LID model agreement only", dataset, flag)
+    coords = {c: condition_coordinates(work_dir, c, coords_csv, require_coords=spatial) for c in conditions}
     coords = {c: df for c, df in coords.items() if len(df) >= p["min_points"]}
     if not coords:
-        logger.warning("[geo_id:%s] no condition has >= %d geolocated chips; nothing to do", dataset, p["min_points"])
+        logger.warning("[geo_id:%s] no condition has >= %d usable chips; nothing to do", dataset, p["min_points"])
         return {}
     res: List[Dict[str, Any]] = []
     loc_names: List[str] = []
@@ -603,7 +651,7 @@ def run_geo_id(embed_dir: str, work_dir: str, out_dir: str, dataset: str, condit
             tab = pd.concat(tabs, ignore_index=True)
             logger.info("[geo_id:%s] %s / %s: %d chips", dataset, scope, m, len(tab))
             res.append(analyse_points(np.concatenate(Xs), np.concatenate(owns), tab, scope, m, p, maps))
-        le_cfg = p.get("location_encoders")
+        le_cfg = p.get("location_encoders") if spatial else None
         if le_cfg:
             # location-only reference at the same sites (one row per unique stem)
             tab = chip_tab.drop_duplicates("stem").reset_index(drop=True)
@@ -634,8 +682,9 @@ def run_geo_id(embed_dir: str, work_dir: str, out_dir: str, dataset: str, condit
             frames["points"].to_parquet(out / "lid_points.parquet", index=False)
         except Exception:
             frames["points"].to_csv(out / "lid_points.csv", index=False)
-    (out / "params.json").write_text(json.dumps({k: v for k, v in p.items()}, indent=1, default=str))
-    logger.info("[geo_id:%s] wrote %s", dataset, out)
+    (out / "params.json").write_text(json.dumps({k: v for k, v in p.items() if not k.startswith("_")},
+                                                indent=1, default=str))
+    logger.info("[geo_id:%s] wrote %s (spatial=%s)", dataset, out, spatial)
     return frames
 
 

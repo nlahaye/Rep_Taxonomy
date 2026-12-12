@@ -16,6 +16,12 @@ pipeline_num_workers: 0
 # 32 px default (12 x 12 would repeat ResNet tokens).
 pipeline:
   patch_cell_px: 55
+  # data kernel: EPA ecoregion conditions carry ~16k points; the RDPG bootstrap null is dense in n
+  # (~O(n^2) memory, 14 models x 10 bootstraps x 3 runs x 4 lenses), so cap it at 5000 shared,
+  # seeded points per run (kNN graphs rebuilt on the subset; data_kernel_analysis.subsample_knn_graphs)
+  steps:
+    data_kernel_analysis:
+      config_overrides: {max_points: 5000}
 geo_id:
   token_cells: 7
 

@@ -176,6 +176,10 @@ UPSAMPLE_INDEPENDENT_STEPS = {"compute_resource_reqs", "weight_matrix_analysis"}
 # conditions receive a copy of the outputs (sub-directories of embed_dir/<cond>/<model>/test).
 SHAREABLE_STEP_OUTPUTS = {"weight_matrix_analysis": ["ww_stats", "ww_plots"]}
 
+# Per-model steps whose outputs no global step reads (resource / weight statistics feed the final
+# synthesis only), so rerunning them, e.g. to add energy / latency, does not force the global steps.
+GLOBAL_INDEPENDENT_STEPS = {"compute_resource_reqs", "weight_matrix_analysis"}
+
 # Global steps that are evaluated once on the primary variant only.
 PRIMARY_ONLY_GLOBAL_STEPS = {"invariance_checks"}
 
@@ -246,8 +250,9 @@ def run_step_block(
     state: "StepState | None" = None,
     errors: "Dict[str, str] | None" = None,
     tolerate: "set | bool" = False,
+    ran_steps: "set | None" = None,
 ) -> bool:
-    """Run a block of steps; returns True if any step actually ran.
+    """Run a block of steps; returns True if any step actually ran (names added to ``ran_steps``).
 
     A failing step writes its FAILED marker and re-raises, which stops the block. When ``errors``
     is a dict and the step is tolerated (``tolerate`` is True or contains the step name), the
@@ -274,6 +279,8 @@ def run_step_block(
         if state is None:
             call_step(step_name, fn, final_cfg)
             ran = True
+            if ran_steps is not None:
+                ran_steps.add(step_name)
             continue
         model = base_cfg.get("encoder") if model_bundle is not None else None
         key = f"{state.method or 'final'}.{step_name}.{model or 'global'}"
@@ -301,6 +308,8 @@ def run_step_block(
             print(f"[PIPELINE] step={step_name} model={model}: copied condition-independent outputs from {cache}")
             pol.done(state.state_dir, key, fp, shared_from=str(cache))
             ran = True
+            if ran_steps is not None:
+                ran_steps.add(step_name)
             continue
         if state.force or pol.is_stale(state.state_dir, key, fp, state.stage, step_name) \
                 or RS.read_marker(state.state_dir, key) is not None:
@@ -323,6 +332,8 @@ def run_step_block(
         if shared:
             _publish_shared(step_name, cache, dest)
         ran = True
+        if ran_steps is not None:
+            ran_steps.add(step_name)
     return ran
 
 
@@ -422,6 +433,7 @@ def run_full_pipeline(cfg: Dict[str, Any]) -> None:
         print(f"[PIPELINE] Upsampling variant={method} out_dir={out_dir}")
 
         per_ran = False
+        per_steps: set = set()
         for model_name, model_bundle in model_bundles.items():
             if model_name in failed:
                 continue
@@ -433,7 +445,7 @@ def run_full_pipeline(cfg: Dict[str, Any]) -> None:
                     skip=None if method == primary else UPSAMPLE_INDEPENDENT_STEPS,
                     state=StepState(policy, stage, state_dir, method, upstream,
                                     share_root=share_root, shared_steps=shared_steps),
-                    errors=step_errors, tolerate=UPSAMPLE_INDEPENDENT_STEPS,
+                    errors=step_errors, tolerate=UPSAMPLE_INDEPENDENT_STEPS, ran_steps=per_steps,
                 )
             except Exception as exc:
                 if fail_fast:
@@ -450,11 +462,13 @@ def run_full_pipeline(cfg: Dict[str, Any]) -> None:
         if failed:   # global steps on the models that completed (their fingerprint records the set)
             gcfg = dict(cfg, model_names=ok)
             gvar["model_names"] = ok
-        # global steps read per-model outputs: rerun them whenever a per-model step reran
+        # global steps read per-model outputs: rerun them whenever a per-model step they read reran
+        # (the final synthesis still reruns on any change via any_ran)
         glob_ran = run_step_block(
             global_steps, gcfg, gvar,
             skip=None if method == primary else PRIMARY_ONLY_GLOBAL_STEPS,
-            state=StepState(policy, stage, state_dir, method, upstream, force=per_ran),
+            state=StepState(policy, stage, state_dir, method, upstream,
+                            force=bool(per_steps - GLOBAL_INDEPENDENT_STEPS)),
             errors=step_errors, tolerate=True,
         )
         any_ran |= per_ran or glob_ran

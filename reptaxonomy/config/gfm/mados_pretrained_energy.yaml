@@ -1,0 +1,4 @@
+# MADOS pretrained + energy / latency profiling (same root and finished work as mados_pretrained_fast).
+#   pixi run python -m reptaxonomy.pipelines.gfm_experiment -y reptaxonomy/config/gfm/mados_pretrained_energy.yaml \
+#       --stages pipeline synthesis --workers 1
+base: [mados_pretrained_fast.yaml, resource_profiling.yaml]

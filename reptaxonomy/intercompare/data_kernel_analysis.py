@@ -45,6 +45,7 @@ def grasp_graph(g, dtype=None):
 
 from reptaxonomy.util.general_utils import read_yaml
 from reptaxonomy.util.artifacts import (
+    projection_path,
     ensure_dict,
     get_dataset_name,
     get_model_names,
@@ -252,18 +253,16 @@ def plot_null_hyp_scatter(
     model_name2: str,
     out_dir: str,
 ) -> None:
+    # One vectorized scatter per model (was two ax.scatter calls PER POINT: ~2n artists per
+    # figure, which made this step take days at n ~ 16k with 14 models). Same markers, colours
+    # and per-point alpha = max(0.05, 1 - p); model j's points are drawn first, then model i's.
+    from matplotlib.colors import to_rgba
     fig, ax = plt.subplots()
     tmp = omni_embds[:, idx, :]
-
-    for d in range(tmp.shape[1]):
-        ax.scatter(tmp[j, d, 0], tmp[j, d, 1], color=COLORS[j % len(COLORS)], s=8)
-        ax.scatter(
-            tmp[i, d, 0],
-            tmp[i, d, 1],
-            color=COLORS[i % len(COLORS)],
-            alpha=max(0.05, 1 - p_values[d]),
-            s=8,
-        )
+    ax.scatter(tmp[j, :, 0], tmp[j, :, 1], color=COLORS[j % len(COLORS)], s=8)
+    rgba = np.tile(np.asarray(to_rgba(COLORS[i % len(COLORS)])), (tmp.shape[1], 1))
+    rgba[:, 3] = np.maximum(0.05, 1.0 - np.asarray(p_values, dtype=float))
+    ax.scatter(tmp[i, :, 0], tmp[i, :, 1], c=rgba, s=8)
 
     plt.tick_params(left=False, bottom=False, labelleft=False, labelbottom=False)
     plt.savefig(
@@ -465,6 +464,49 @@ def load_knn_graphs_for_projection(
     return knn_graphs
 
 
+def subsample_knn_graphs(
+    cfg: Dict[str, Any],
+    knn_graphs: Dict[str, csr_array],
+    run_idx: int,
+    projection: str,
+    max_points: int | None,
+    seed: int = 42,
+) -> Tuple[Dict[str, csr_array], np.ndarray | None]:
+    """Cap the number of points entering the data-kernel step (``max_points``).
+
+    The omnibus embedding, RDPG bootstrap null and pairwise omnibus distances are dense in the
+    number of points, so their cost grows quadratically (memory) to cubically (time) with n.
+    One seeded row subset is drawn per (run, projection) and shared by every model (points are
+    aligned across models), and each model's kNN graph is REBUILT on its saved lens coordinates
+    for those rows with the same k rule and metric as run_projections, i.e. exactly the graph a
+    smaller point sample would have produced. If a model's coordinates are missing the induced
+    subgraph of the stored graph is used instead (logged). Returns (graphs, row index or None).
+    """
+    n = {g.shape[0] for g in knn_graphs.values()}
+    if len(n) != 1:
+        raise ValueError(f"kNN graphs have different sizes {sorted(n)}; points must be aligned")
+    n = n.pop()
+    if not max_points or n <= int(max_points):
+        return knn_graphs, None
+    from reptaxonomy.projections.run_projections import build_sparse_knn_graph, knn_k, lens_metric
+    rng = np.random.default_rng([int(seed), int(run_idx)])
+    idx = np.sort(rng.choice(n, size=int(max_points), replace=False))
+    k, metric = knn_k(cfg, idx.size), lens_metric(cfg, projection)
+    out: Dict[str, csr_array] = {}
+    for m, g in knn_graphs.items():
+        path = projection_path(cfg, run_idx, projection, model_name=m)
+        coords = np.load(path, mmap_mode="r") if os.path.exists(path) else None
+        if coords is not None and coords.shape[0] == n:
+            out[m] = build_sparse_knn_graph(np.asarray(coords[idx]), k=k, metric=metric)
+        else:
+            logger.warning("data kernel: no %s coordinates for %s (%s); using the induced subgraph",
+                           projection, m, path)
+            out[m] = csr_array(g[idx][:, idx])
+    logger.info("data kernel: run %d %s capped at %d of %d points (k=%d, %s)",
+                run_idx, projection, idx.size, n, k, metric)
+    return out, idx
+
+
 def run_data_kernel_analysis(cfg: Dict[str, Any]) -> None:
     cfg = ensure_dict(cfg, "data_kernel_analysis cfg")
 
@@ -499,6 +541,11 @@ def run_data_kernel_analysis(cfg: Dict[str, Any]) -> None:
             )
 
             projection_out_dir = projection_analysis_dir(cfg, run_idx, projection)
+            # optional point cap (null = all points, unchanged behaviour); see subsample_knn_graphs
+            knn_graphs, kept = subsample_knn_graphs(cfg, knn_graphs, run_idx, projection,
+                                                    cfg.get("max_points"), int(cfg.get("seed", 42)))
+            if kept is not None:
+                np.save(os.path.join(projection_out_dir, "data_kernel_point_index.npy"), kept)
             ece_dict, dist_dict, residual_dict, raw_dist_dict = run_taxonomic_analysis(
                 model_names=model_names,
                 knn_graphs=knn_graphs,

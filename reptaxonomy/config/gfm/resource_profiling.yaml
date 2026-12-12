@@ -1,0 +1,20 @@
+# Extra base AFTER the dataset config: turn on energy / latency profiling in compute_resource_reqs
+# (writes <model>.environment.json, .compression.csv, .inference_energy.csv, .latencies.csv under
+# embeddings/<cond>/<model>/test/calflops_stats). Keep this base in later runs of the same root,
+# otherwise the changed step settings rerun compute_resource_reqs without energy.
+#
+# Energy is read from whole-GPU counters: run with one pipeline worker and nothing else on the GPU.
+# Rerunning compute_resource_reqs no longer forces the global steps (only the synthesis reruns).
+pipeline:
+  steps:
+    compute_resource_reqs:
+      config_overrides:
+        measure_compression_energy: true
+        measure_inference_energy: true
+        test_batch_size: 1
+        energy_n_samples: 32
+        energy_n_repeats: 8
+        energy_warmup: 2
+        inference_precision: fp32
+pipeline_workers: 1
+threads_per_worker: 8
