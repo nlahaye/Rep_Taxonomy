@@ -1,0 +1,21 @@
+[project]
+name = "reptaxonomy"
+version = "1.0.0"
+description = "Representation taxonomy and benchmarking for geospatial foundation models"
+readme = "README.md"
+requires-python = ">=3.12"
+license = {file = "LICENSE"}
+dependencies = ["numpy>=1.26,<2", "scipy", "pandas", "pyyaml"]
+
+[project.urls]
+Repository = "https://github.com/nlahaye/Rep_Taxonomy"
+
+[tool.setuptools.packages.find]
+include = ["reptaxonomy*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.yaml", "*.yml", "*.json", "*.csv"]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"

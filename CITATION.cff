@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "Rep_Taxonomy"
+abstract: "Representation taxonomy and benchmarking for geospatial foundation models."
+authors:
+  - family-names: LaHaye
+    given-names: Nicholas
+repository-code: "https://github.com/nlahaye/Rep_Taxonomy"
+license: Apache-2.0
+version: "1.0.0"
+date-released: "2026-12-12"
