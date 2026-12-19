@@ -57,6 +57,8 @@ except ImportError:  # pragma: no cover - older checkouts
 DONE, FAILED, RUNNING = "_DONE.", "_FAILED.", "_RUNNING."
 STATUSES = ["done", "stale", "failed", "running", "interrupted", "partial", "todo", "blocked", "unverified"]
 OUTSTANDING = {"stale", "failed", "interrupted", "partial", "todo", "blocked"}
+# per-model steps no global step reads (mirrors full_pipeline.GLOBAL_INDEPENDENT_STEPS)
+GLOBAL_INDEPENDENT = {"compute_resource_reqs", "weight_matrix_analysis"}
 PER_MODEL_STEPS = ["compute_resource_reqs", "weight_matrix_analysis", "run_projections", "embedding_robustness"]
 GLOBAL_STEPS = ["data_kernel_analysis", "reference_similarity", "invariance_checks", "geodesic_compare",
                 "demsar_wrapper"]
@@ -227,6 +229,12 @@ def _trainable(cfg: Dict[str, Any], name: str) -> bool:
         return spec(cfg, name) is not None
     except ValueError:
         return False
+
+
+def _allowed(cfg: Dict[str, Any], model: str, variant: str) -> bool:
+    """As the driver: random-init twins run only ``finetune.random_init_modes`` (default linear, full)."""
+    f = getattr(G, "ft_mode_allowed", None)
+    return f(cfg, model, variant) if f else True
 
 
 def _wise(cfg: Dict[str, Any]) -> List[str]:
@@ -439,8 +447,11 @@ class Auditor:
         c = cond.name
         emb_ts = {m: self.embed_ts(c, m) for m in present}
         all_ts = max([t for t in emb_ts.values() if t] or [0]) or None
-        any_per_ts: List[float] = []
         for method in methods:
+            # upstream of this method's global steps: its own per-model outputs that global steps
+            # read (as the driver: resource / weight statistics feed only the final synthesis, so
+            # rerunning them does not make the global steps stale; full_pipeline.GLOBAL_INDEPENDENT_STEPS)
+            any_per_ts: List[float] = []
             vout = Path(out_root) if method == primary else Path(out_root, f"upsample_{method}")
             for s in PER_MODEL_STEPS:
                 if not enabled(s) or (method != primary and s in UPSAMPLE_INDEPENDENT):
@@ -450,7 +461,7 @@ class Auditor:
                     st, det = unit_status(state_dir, f"{method}.{s}.{m}", lambda: self._legacy(s, files),
                                           upstream_ts=emb_ts[m], out_ts=lambda: newest(files))
                     t = _ts(marker(state_dir, f"{method}.{s}.{m}")) or newest(files)
-                    if t:
+                    if t and s not in GLOBAL_INDEPENDENT:
                         any_per_ts.append(t)
                     self.add(name, stage, st, det, files[0] if files else vout, condition=c, model=m,
                              variant=method, step=s)
@@ -579,6 +590,8 @@ class Auditor:
         for r in runs:
             for m in ftm:
                 for v in train_modes:
+                    if not _allowed(self.cfg, m, v):
+                        continue
                     d = self.ft_dir(name, r.tag, m, v)
                     if self.on("finetune"):
                         st, det = self.ft_status(d)
@@ -588,6 +601,8 @@ class Auditor:
                 if self.on("ft_wise"):
                     lin, srcd = self.ft_dir(name, r.tag, m, "linear"), self.ft_dir(name, r.tag, m, src)
                     for w in wise:
+                        if not _allowed(self.cfg, m, w):
+                            continue
                         d = self.ft_dir(name, r.tag, m, w)
                         if not ((lin / "metrics.json").exists() and (srcd / "metrics.json").exists()):
                             self.add(name, "ft_wise", "blocked", f"needs linear and {src} fine-tunes", d,
@@ -602,7 +617,7 @@ class Auditor:
             expected, ready, pairs = [], [], []
             for m in ftm:
                 for v in _ft_modes(self.cfg, True):
-                    if v == "linear":
+                    if v == "linear" or not _allowed(self.cfg, m, v):
                         continue
                     n = G.ft_name(m, r.tag, v)
                     d = self.ft_dir(name, r.tag, m, v)
@@ -667,7 +682,7 @@ class Auditor:
                     continue
                 for m in G.ft_models(ctx, self.cfg):
                     for v in _ft_modes(self.cfg, True):
-                        if v == "linear":
+                        if v == "linear" or not _allowed(self.cfg, m, v):
                             continue
                         n = G.ft_name(m, r.tag, v)
                         ready = (self.ft_dir(name, r.tag, m, v) / "metrics.json").exists()
@@ -965,6 +980,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         try:
             cfg = apply_overrides(G.load_config(y), a)
             stages = stage_list(cfg, a.stages)
+            bad = [s for s in stages if s not in order]
+            if bad:
+                print(f"\n=== {y}\n  unknown stage(s) ignored: {', '.join(bad)} (known: {', '.join(order)})")
             aud = Auditor(y, cfg, stages, a.datasets, validate=a.validate)
             aud.extra = driver_args(a)
             aud.conditions = a.conditions
